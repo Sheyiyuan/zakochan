@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-and-abi:
+    name: Rust, C11 ABI & Artifact Gates (Linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux Wayland & C compiler toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libwayland-dev \
+            libxkbcommon-dev \
+            gcc \
+            clang \
+            binutils \
+            python3
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check source file line count gate (<= 800 lines)
+        run: |
+          failed=0
+          while IFS= read -r -d '' file; do
+            lines=$(wc -l < "$file")
+            if [ "$lines" -gt 800 ]; then
+              echo "ERROR: $file has $lines lines (limit: 800)" >&2
+              failed=1
+            fi
+          done < <(find crates -type f \( -name '*.rs' -o -name '*.h' \) -print0)
+          exit "$failed"
+
+      - name: C11 strict header validation (gcc & clang)
+        run: |
+          gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c crates/zako-ffi/include/zakochan.h
+          clang -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c crates/zako-ffi/include/zakochan.h
+
+      - name: Rust feature matrix check (--locked)
+        run: |
+          cargo check --locked --no-default-features -p zako-present -p zako-wayland -p zako-ffi
+          cargo check --locked -p zako-present --no-default-features --features wgpu
+          cargo check --locked -p zako-present --no-default-features --features egl
+          cargo check --locked -p zako-wayland --features egl
+          cargo check --locked -p zako-ffi --features egl
+
+      - name: Rust test (default shm-only)
+        run: cargo test --locked --workspace
+
+      - name: Rust test (all-features shm+wgpu+egl)
+        run: cargo test --locked --workspace --all-features
+
+      - name: Rust clippy (default shm-only)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Rust clippy (all-features)
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+      - name: Build and verify release variants (shm & egl)
+        run: |
+          mkdir -p dist-ci
+          cargo build --locked --release -p zako-ffi
+          cp target/release/libzakochan.so dist-ci/libzakochan-shm.so
+          bash scripts/verify-release-artifact.sh --variant shm --so dist-ci/libzakochan-shm.so
+
+          cargo build --locked --release -p zako-ffi --features egl
+          cp target/release/libzakochan.so dist-ci/libzakochan-egl.so
+          bash scripts/verify-release-artifact.sh \
+            --variant egl \
+            --so dist-ci/libzakochan-egl.so \
+            --compare-symbols dist-ci/libzakochan-shm.so
+
+          ls -lh dist-ci/libzakochan-shm.so dist-ci/libzakochan-egl.so
+
+      - name: Upload built shared libraries for Go tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-libzakochan-linux-amd64
+          path: |
+            dist-ci/libzakochan-shm.so
+            dist-ci/libzakochan-egl.so
+          retention-days: 1
+
+  go-bindings:
+    name: Go Bindings (CGO_ENABLED=0, -race, vet)
+    runs-on: ubuntu-24.04
+    needs: rust-and-abi
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install runtime Wayland & xkbcommon libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-client0 \
+            libxkbcommon0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: bindings/go/go.mod
+          cache-dependency-path: bindings/go/go.sum
+
+      - name: Download built shared libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-libzakochan-linux-amd64
+          path: dist-ci
+
+      - name: go vet
+        working-directory: bindings/go
+        run: go vet ./...
+
+      - name: Go tests (CGO_ENABLED=0 against shm & egl)
+        working-directory: bindings/go
+        run: |
+          CGO_ENABLED=0 ZAKOCHAN_LIB="$PWD/../../dist-ci/libzakochan-shm.so" go test -count=1 -v ./...
+          CGO_ENABLED=0 ZAKOCHAN_LIB="$PWD/../../dist-ci/libzakochan-egl.so" go test -count=1 -v ./...
+
+      - name: Go tests (-race against shm & egl)
+        working-directory: bindings/go
+        run: |
+          ZAKOCHAN_LIB="$PWD/../../dist-ci/libzakochan-shm.so" go test -count=1 -race -v ./...
+          ZAKOCHAN_LIB="$PWD/../../dist-ci/libzakochan-egl.so" go test -count=1 -race -v ./...

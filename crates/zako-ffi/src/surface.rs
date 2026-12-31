@@ -1,12 +1,14 @@
 //! Surface and DamageSurface FFI symbols.
 
+use std::ffi::c_void;
+
 use zako_core::{CursorShape, Rect, ime::CaretRect};
 use zako_wayland::{PixelFormat, TextInputParams};
 
 use crate::abi::*;
 use crate::{
-    ZakoApp, check_out_ptr, map_wayland_err, read_sized_struct, read_zako_str, with_runtime,
-    with_runtime_mut, write_aligned_out,
+    ZakoApp, check_out_ptr, ffi_catch_status, map_wayland_err, read_sized_struct, read_zako_str,
+    with_runtime, with_runtime_mut, write_aligned_out,
 };
 
 fn parse_cursor_shape(raw: u8) -> Option<CursorShape> {
@@ -274,7 +276,7 @@ pub unsafe extern "C" fn zako_surface_native_handles(
     out_handles: *mut ZakoNativeHandles,
 ) -> ZakoStatus {
     unsafe {
-        with_runtime(app, |rt| {
+        with_runtime_mut(app, |rt| {
             if let Err(code) = check_out_ptr(out_handles) {
                 return code;
             }
@@ -294,6 +296,64 @@ pub unsafe extern "C" fn zako_surface_native_handles(
                 },
                 Err(err) => map_wayland_err(err),
             }
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zako_surface_egl_window_create(
+    app: *mut ZakoApp,
+    window_id: u64,
+    width: i32,
+    height: i32,
+    out_egl_window: *mut *mut c_void,
+) -> ZakoStatus {
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { write_aligned_out(out_egl_window, std::ptr::null_mut()) } {
+            return code;
+        }
+        unsafe {
+            with_runtime_mut(app, |rt| {
+                match rt.surface_egl_window_create(window_id, width, height) {
+                    Ok(ptr) => match write_aligned_out(out_egl_window, ptr) {
+                        Ok(()) => ZAKO_OK,
+                        Err(code) => code,
+                    },
+                    Err(err) => map_wayland_err(err),
+                }
+            })
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zako_surface_egl_window_resize(
+    app: *mut ZakoApp,
+    window_id: u64,
+    width: i32,
+    height: i32,
+    dx: i32,
+    dy: i32,
+) -> ZakoStatus {
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            rt.surface_egl_window_resize(window_id, width, height, dx, dy)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zako_surface_egl_window_destroy(
+    app: *mut ZakoApp,
+    window_id: u64,
+) -> ZakoStatus {
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            rt.surface_egl_window_destroy(window_id)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
         })
     }
 }

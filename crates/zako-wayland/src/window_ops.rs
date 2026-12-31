@@ -145,6 +145,7 @@ impl WaylandState {
                         if bounds.width > 0 && bounds.height > 0 {
                             ls.set_size(req_w as u32, req_h as u32);
                         }
+                        win.surface.sync_viewport_scale(ls.wl_surface());
                         ls.commit();
                     }
                 }
@@ -154,6 +155,7 @@ impl WaylandState {
                     win.surface.logical_height = req_h as u32;
                     if let Some(w) = &x.window {
                         apply_xdg_size_hints(w, x.min_size, x.max_size, x.resizable, win.bounds);
+                        win.surface.sync_viewport_scale(w.wl_surface());
                         w.commit();
                     }
                 }
@@ -161,21 +163,23 @@ impl WaylandState {
                     win.bounds = Rect::new(old_bounds.x, old_bounds.y, req_w, req_h);
                     win.surface.logical_width = req_w as u32;
                     win.surface.logical_height = req_h as u32;
-                    if let Some(pop) = &p.popup
-                        && pop.xdg_popup().version() >= 3
-                        && let Some(xdg_shell) = self.xdg_shell.as_ref()
-                        && let Ok(positioner) = XdgPositioner::new(xdg_shell)
-                    {
-                        let spec = compute_positioner_spec(
-                            (req_w, req_h),
-                            p.flyout.anchor,
-                            p.flyout.side,
-                            p.flyout.align,
-                            p.flyout.gap,
-                        );
-                        spec.apply(&positioner);
-                        p.reposition_token = p.reposition_token.wrapping_add(1);
-                        pop.reposition(&positioner, p.reposition_token);
+                    if let Some(pop) = &p.popup {
+                        win.surface.sync_viewport_scale(pop.wl_surface());
+                        if pop.xdg_popup().version() >= 3
+                            && let Some(xdg_shell) = self.xdg_shell.as_ref()
+                            && let Ok(positioner) = XdgPositioner::new(xdg_shell)
+                        {
+                            let spec = compute_positioner_spec(
+                                (req_w, req_h),
+                                p.flyout.anchor,
+                                p.flyout.side,
+                                p.flyout.align,
+                                p.flyout.gap,
+                            );
+                            spec.apply(&positioner);
+                            p.reposition_token = p.reposition_token.wrapping_add(1);
+                            pop.reposition(&positioner, p.reposition_token);
+                        }
                     }
                 }
             }

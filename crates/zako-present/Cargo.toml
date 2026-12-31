@@ -7,8 +7,11 @@ license.workspace = true
 [features]
 default = ["shm"]
 shm = []
-wgpu = []
-egl = []
+wgpu = ["dep:wgpu", "dep:raw-window-handle"]
+egl = ["dep:libloading"]
 
 [dependencies]
 zako-core.workspace = true
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "gles"], optional = true }
+raw-window-handle = { version = "0.6.2", optional = true }
+libloading = { version = "0.8.9", optional = true }

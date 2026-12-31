@@ -19,9 +19,24 @@ pub extern "C" fn zako_abi_version() -> u32 {
     ffi_catch_u32(|| ZAKO_ABI_VERSION)
 }
 
+/// Bitmask of presentation features compiled into `zako-ffi` itself.
+///
+/// `ZAKO_FEATURE_SHM` is always set because `wl_shm` is the baseline channel
+/// compiled unconditionally into `zako-wayland` / `zako-ffi`.
+pub const fn compiled_ffi_features_mask() -> u32 {
+    let mut mask = ZAKO_FEATURE_SHM;
+    if cfg!(feature = "wgpu") {
+        mask |= ZAKO_FEATURE_WGPU;
+    }
+    if cfg!(feature = "egl") {
+        mask |= ZAKO_FEATURE_EGL;
+    }
+    mask
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn zako_build_features() -> u32 {
-    ffi_catch_u32(zako_present::compiled_features_mask)
+    ffi_catch_u32(compiled_ffi_features_mask)
 }
 
 /// # Safety

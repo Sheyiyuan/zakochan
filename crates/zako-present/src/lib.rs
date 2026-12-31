@@ -1,10 +1,17 @@
 //! Presentation pipelines and pixel conversion helpers for `zakochan`.
 //!
-//! Default feature `shm` provides zero-GPU `wl_shm` presentation helpers;
-//! optional `wgpu` and `egl` features will host GPU surface backends in M3.
-#![forbid(unsafe_code)]
+//! Default feature `shm` provides zero-GPU `wl_shm` presentation helpers with
+//! `#![forbid(unsafe_code)]`; optional `wgpu` and `egl` features provide GPU
+//! surface backends for transparent Wayland presentation.
+#![cfg_attr(not(any(feature = "wgpu", feature = "egl")), forbid(unsafe_code))]
 
+#[cfg(feature = "egl")]
+mod egl_ffi;
+#[cfg(feature = "egl")]
+pub mod egl_window;
 pub mod pixel;
+#[cfg(feature = "wgpu")]
+pub mod wgpu_surface;
 
 pub const FEATURE_SHM: u32 = 1 << 0;
 pub const FEATURE_WGPU: u32 = 1 << 1;

@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 default = ["shm"]
 shm = ["zako-present/shm"]
 wgpu = ["zako-present/wgpu"]
-egl = ["zako-present/egl"]
+egl = ["zako-present/egl", "zako-wayland/egl"]
 
 [dependencies]
 zako-core.workspace = true

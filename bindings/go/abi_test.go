@@ -170,6 +170,9 @@ func TestABIConstantsAlignment(t *testing.T) {
 	if ABIVersion != 0 {
 		t.Fatalf("ABIVersion = %d, want 0", ABIVersion)
 	}
+	if FeatureSHM != 1<<0 || FeatureWGPU != 1<<1 || FeatureEGL != 1<<2 {
+		t.Errorf("unexpected Feature bitmask constants: SHM=%d WGPU=%d EGL=%d", FeatureSHM, FeatureWGPU, FeatureEGL)
+	}
 	if AppFlagBackground != 1<<0 {
 		t.Errorf("AppFlagBackground = %d, want 1", AppFlagBackground)
 	}

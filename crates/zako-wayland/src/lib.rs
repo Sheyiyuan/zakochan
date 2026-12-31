@@ -4,6 +4,7 @@
 mod clipboard;
 mod clipboard_io;
 mod cursor;
+mod egl;
 mod ime;
 mod input;
 mod keymap;
@@ -43,6 +44,7 @@ pub enum WaylandError {
     NotFound,
     Unsupported(String),
     Backend(String),
+    AlreadyRunning(String),
 }
 
 impl std::fmt::Display for WaylandError {
@@ -52,6 +54,7 @@ impl std::fmt::Display for WaylandError {
             Self::NotFound => write!(f, "resource not found"),
             Self::Unsupported(msg) => write!(f, "unsupported: {msg}"),
             Self::Backend(msg) => write!(f, "backend error: {msg}"),
+            Self::AlreadyRunning(msg) => write!(f, "already running: {msg}"),
         }
     }
 }

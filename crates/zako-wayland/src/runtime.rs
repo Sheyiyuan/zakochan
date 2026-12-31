@@ -74,7 +74,7 @@ impl ControlHandle {
 /// Main-thread Wayland runtime combining `calloop`, SCTK, `ksni`, and `ashpd`.
 pub struct WaylandRuntime {
     event_loop: EventLoop<'static, WaylandState>,
-    state: WaylandState,
+    pub(crate) state: WaylandState,
     portal_worker: Arc<PortalWorker>,
     theme_watcher: theme::ThemeWatcherHandle,
     quit_requested: Arc<AtomicBool>,
@@ -590,14 +590,21 @@ impl WaylandRuntime {
         self.state.set_surface_text_input(window_id, params)
     }
 
-    pub fn surface_native_handles(&self, window_id: u64) -> Result<NativeHandles, WaylandError> {
-        let Some(win) = self.state.windows.get(&window_id) else {
+    pub fn surface_native_handles(&mut self, window_id: u64) -> Result<NativeHandles, WaylandError> {
+        let Some(win) = self.state.windows.get_mut(&window_id) else {
             return Err(WaylandError::NotFound);
         };
-        Ok(ShmSurfaceState::native_handles(
-            &self.state.conn,
-            win.wl_surface(),
-        ))
+        let wl_surf = win.wl_surface().cloned();
+        let handles = ShmSurfaceState::native_handles(&self.state.conn, wl_surf.as_ref());
+        if !handles.surface.is_null() {
+            win.surface.external_gpu_active = true;
+            if let Some(surface) = wl_surf.as_ref() {
+                win.surface.sync_viewport_scale(surface);
+                win.surface.flush_pending_frame_request(surface, &self.state.qh);
+            }
+            let _ = self.state.conn.flush();
+        }
+        Ok(handles)
     }
 
     // ── Clipboard Operations ────────────────────────────────────────────────

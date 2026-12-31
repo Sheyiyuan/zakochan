@@ -169,3 +169,64 @@ func (w *Window) NativeHandles() (NativeHandles, error) {
 	}
 	return handles, nil
 }
+
+// CreateEglWindow creates a managed wl_egl_window attached to the mapped
+// surface and returns its raw wl_egl_window* pointer.
+//
+// Returns ErrUnsupported when libzakochan.so was built without FeatureEGL,
+// ErrInvalidArg if the surface is not mapped or dimensions are < 1, and
+// ErrAlreadyRunning if an EGL window already exists on this surface.
+// Managed wl_egl_window handles are automatically destroyed strictly before
+// wl_surface teardown on Hide, remap, Destroy, or App.Destroy.
+func (w *Window) CreateEglWindow(width, height int32) (uintptr, error) {
+	ptr, release, err := w.acquireCall("zako_surface_egl_window_create")
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	var eglWin uintptr
+	r1, _, _ := ffiCall(
+		w.app.lib.syms.surfaceEglWindowCreate,
+		ptr,
+		uintptr(w.id),
+		uintptr(width),
+		uintptr(height),
+		uintptr(unsafe.Pointer(&eglWin)),
+	)
+	runtime.KeepAlive(&eglWin)
+	if err := statusError("zako_surface_egl_window_create", Status(int32(r1))); err != nil {
+		return 0, err
+	}
+	return eglWin, nil
+}
+
+// ResizeEglWindow resizes the managed wl_egl_window attached to this surface.
+func (w *Window) ResizeEglWindow(width, height, dx, dy int32) error {
+	ptr, release, err := w.acquireCall("zako_surface_egl_window_resize")
+	if err != nil {
+		return err
+	}
+	defer release()
+	r1, _, _ := ffiCall(
+		w.app.lib.syms.surfaceEglWindowResize,
+		ptr,
+		uintptr(w.id),
+		uintptr(width),
+		uintptr(height),
+		uintptr(dx),
+		uintptr(dy),
+	)
+	return statusError("zako_surface_egl_window_resize", Status(int32(r1)))
+}
+
+// DestroyEglWindow explicitly destroys the managed wl_egl_window attached to
+// this surface. It is idempotent when no EGL window is currently attached.
+func (w *Window) DestroyEglWindow() error {
+	ptr, release, err := w.acquireCall("zako_surface_egl_window_destroy")
+	if err != nil {
+		return err
+	}
+	defer release()
+	r1, _, _ := ffiCall(w.app.lib.syms.surfaceEglWindowDestroy, ptr, uintptr(w.id))
+	return statusError("zako_surface_egl_window_destroy", Status(int32(r1)))
+}

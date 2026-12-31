@@ -41,7 +41,9 @@ extern "C" {
 
 #define ZAKO_ABI_VERSION 0u
 
-/* Bitmask returned by zako_build_features() */
+/* Bitmask returned by zako_build_features().
+ * Prebuilt cdylibs ship in `shm` (SHM only) and `egl` (SHM|EGL) variants;
+ * ZAKO_FEATURE_WGPU targets Rust `zako-present` / `rlib` hosts. */
 #define ZAKO_FEATURE_SHM  (1u << 0)
 #define ZAKO_FEATURE_WGPU (1u << 1)
 #define ZAKO_FEATURE_EGL  (1u << 2)
@@ -699,6 +701,32 @@ ZakoStatus zako_surface_native_handles(
     const ZakoApp *app,
     uint64_t window_id,
     ZakoNativeHandles *out_handles
+);
+
+/* Managed wl_egl_window lifecycle (additive M3; always exported; returns
+ * ZAKO_ERR_UNSUPPORTED when built without ZAKO_FEATURE_EGL).
+ * Window must be mapped; duplicate creation returns ZAKO_ERR_ALREADY_RUNNING.
+ * External EGLSurface contract: callers MUST call eglDestroySurface BEFORE
+ * zako_window_hide/destroy, zako_surface_egl_window_destroy, or app_destroy;
+ * after ZAKO_SURF_EVENT_RENEW or ZAKO_WIN_EVENT_CLOSED never reuse old ptrs. */
+ZakoStatus zako_surface_egl_window_create(
+    ZakoApp *app,
+    uint64_t window_id,
+    int32_t width,
+    int32_t height,
+    void **out_egl_window
+);
+ZakoStatus zako_surface_egl_window_resize(
+    ZakoApp *app,
+    uint64_t window_id,
+    int32_t width,
+    int32_t height,
+    int32_t dx,
+    int32_t dy
+);
+ZakoStatus zako_surface_egl_window_destroy(
+    ZakoApp *app,
+    uint64_t window_id
 );
 
 /* === Tray (StatusNotifierItem / ksni) === */

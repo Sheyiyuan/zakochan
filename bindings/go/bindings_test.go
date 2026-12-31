@@ -15,8 +15,8 @@ import (
 func TestSymbolTableCompleteness(t *testing.T) {
 	var s symbols
 	table := symbolTable(&s)
-	if len(table) != 70 {
-		t.Fatalf("symbolTable len = %d, want 70", len(table))
+	if len(table) != 73 {
+		t.Fatalf("symbolTable len = %d, want 73", len(table))
 	}
 
 	seenNames := make(map[string]struct{}, len(table))
@@ -46,8 +46,8 @@ func TestSymbolTableCompleteness(t *testing.T) {
 	}
 	re := regexp.MustCompile(`(?m)^(?:ZakoStatus|uint32_t|uint8_t|void)\s+(zako_[a-z0-9_]+)\s*\(`)
 	matches := re.FindAllStringSubmatch(string(data), -1)
-	if len(matches) != 70 {
-		t.Fatalf("header %s declares %d zako_* functions, want 70", headerPath, len(matches))
+	if len(matches) != 73 {
+		t.Fatalf("header %s declares %d zako_* functions, want 73", headerPath, len(matches))
 	}
 	headerSet := make(map[string]struct{}, len(matches))
 	for _, m := range matches {
@@ -590,6 +590,25 @@ func TestNilAndClosedGuards(t *testing.T) {
 	if err := nilWin.Show(); !errors.Is(err, ErrInvalidArg) {
 		t.Errorf("nil Window.Show() = %v, want ErrInvalidArg", err)
 	}
+	if _, err := nilWin.CreateEglWindow(64, 64); !errors.Is(err, ErrInvalidArg) {
+		t.Errorf("nil Window.CreateEglWindow() = %v, want ErrInvalidArg", err)
+	}
+	if err := nilWin.ResizeEglWindow(64, 64, 0, 0); !errors.Is(err, ErrInvalidArg) {
+		t.Errorf("nil Window.ResizeEglWindow() = %v, want ErrInvalidArg", err)
+	}
+	if err := nilWin.DestroyEglWindow(); !errors.Is(err, ErrInvalidArg) {
+		t.Errorf("nil Window.DestroyEglWindow() = %v, want ErrInvalidArg", err)
+	}
+	closedWin := &Window{app: closedApp, id: 1}
+	if _, err := closedWin.CreateEglWindow(64, 64); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed Window.CreateEglWindow() = %v, want ErrClosed", err)
+	}
+	if err := closedWin.ResizeEglWindow(64, 64, 0, 0); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed Window.ResizeEglWindow() = %v, want ErrClosed", err)
+	}
+	if err := closedWin.DestroyEglWindow(); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed Window.DestroyEglWindow() = %v, want ErrClosed", err)
+	}
 	var nilTray *Tray
 	if err := nilTray.SetTitle("x"); !errors.Is(err, ErrInvalidArg) {
 		t.Errorf("nil Tray.SetTitle() = %v, want ErrInvalidArg", err)
@@ -758,6 +777,57 @@ func TestOpenSharedLibraryIntegration(t *testing.T) {
 		}
 		if mask, err := app.ClipboardFormats(); err != nil || mask != 0 {
 			t.Fatalf("ClipboardFormats after Clear = (%#x, %v), want (0, nil)", mask, err)
+		}
+
+		// Additive M3 EGL window C ABI probe (works seamlessly on both shm-only and full variants).
+		win, err := app.CreateWindow(WindowOptions{
+			Flags:  WinFrameless | WinTransparent | WinResizable,
+			Title:  "zakochan-go-m3-egl",
+			Bounds: Rect{Width: 128, Height: 96},
+		})
+		if err != nil {
+			t.Fatalf("CreateWindow failed: %v", err)
+		}
+		defer func() {
+			_ = win.Destroy()
+		}()
+		if err := win.ShowInactive(); err != nil {
+			t.Fatalf("ShowInactive failed: %v", err)
+		}
+		if !lib.HasFeature(FeatureEGL) {
+			if ptr, err := win.CreateEglWindow(128, 96); ptr != 0 || !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("shm-only CreateEglWindow = (%#x, %v), want (0, ErrUnsupported)", ptr, err)
+			}
+			if err := win.ResizeEglWindow(160, 120, 0, 0); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("shm-only ResizeEglWindow = %v, want ErrUnsupported", err)
+			}
+			if err := win.DestroyEglWindow(); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("shm-only DestroyEglWindow = %v, want ErrUnsupported", err)
+			}
+		} else {
+			ptr, err := win.CreateEglWindow(128, 96)
+			if err != nil || ptr == 0 {
+				t.Fatalf("full CreateEglWindow = (%#x, %v), want non-zero pointer", ptr, err)
+			}
+			if dup, err := win.CreateEglWindow(128, 96); dup != 0 || !errors.Is(err, ErrAlreadyRunning) {
+				t.Fatalf("duplicate CreateEglWindow = (%#x, %v), want (0, ErrAlreadyRunning)", dup, err)
+			}
+			if err := win.ResizeEglWindow(192, 144, 0, 0); err != nil {
+				t.Fatalf("full ResizeEglWindow failed: %v", err)
+			}
+			if err := win.DestroyEglWindow(); err != nil {
+				t.Fatalf("full DestroyEglWindow failed: %v", err)
+			}
+			// Re-create and verify Hide auto-destroys before wl_surface teardown.
+			if ptr2, err := win.CreateEglWindow(128, 96); err != nil || ptr2 == 0 {
+				t.Fatalf("re-CreateEglWindow = (%#x, %v), want non-zero pointer", ptr2, err)
+			}
+			if err := win.Hide(); err != nil {
+				t.Fatalf("Hide failed: %v", err)
+			}
+			if err := win.ResizeEglWindow(128, 96, 0, 0); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("ResizeEglWindow after Hide = %v, want ErrNotFound", err)
+			}
 		}
 	}
 }

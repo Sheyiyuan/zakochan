@@ -14,9 +14,9 @@ const (
 	defaultLibName = "libzakochan.so"
 )
 
-// Lib represents a loaded libzakochan.so shared library with all 70 C ABI v0
-// symbols resolved (64 frozen core + 5 additive M2 Portal + 1 additive M2
-// Clipboard format probe symbols).
+// Lib represents a loaded libzakochan.so shared library with all 73 C ABI v0
+// symbols resolved (64 frozen core + 6 additive M2 Portal/Clipboard + 3
+// additive M3 EGL window symbols).
 type Lib struct {
 	mu         sync.RWMutex
 	handle     uintptr
@@ -42,8 +42,8 @@ type symbolEntry struct {
 	dst  *uintptr
 }
 
-// symbols stores the resolved addresses of all 70 C ABI v0 exports
-// (64 frozen core + 5 additive M2 Portal + 1 additive M2 Clipboard format probe).
+// symbols stores the resolved addresses of all 73 C ABI v0 exports
+// (64 frozen core + 6 additive M2 Portal/Clipboard + 3 additive M3 EGL window).
 type symbols struct {
 	// Library info & memory management (4)
 	abiVersion      uintptr
@@ -97,14 +97,17 @@ type symbols struct {
 	windowStartDrag      uintptr
 	windowStartResize    uintptr
 
-	// Surface & DamageSurface (7)
-	surfaceMetrics       uintptr
-	surfaceRequestFrame  uintptr
-	surfaceIsOccluded    uintptr
-	surfacePresentDamage uintptr
-	surfaceSetCursor     uintptr
-	surfaceSetTextInput  uintptr
-	surfaceNativeHandles uintptr
+	// Surface & DamageSurface (7 core + 3 additive M3 EGL window)
+	surfaceMetrics          uintptr
+	surfaceRequestFrame     uintptr
+	surfaceIsOccluded       uintptr
+	surfacePresentDamage    uintptr
+	surfaceSetCursor        uintptr
+	surfaceSetTextInput     uintptr
+	surfaceNativeHandles    uintptr
+	surfaceEglWindowCreate  uintptr
+	surfaceEglWindowResize  uintptr
+	surfaceEglWindowDestroy uintptr
 
 	// Tray (8)
 	trayCreate         uintptr
@@ -186,7 +189,7 @@ func symbolTable(s *symbols) []symbolEntry {
 		{"zako_window_start_drag", &s.windowStartDrag},
 		{"zako_window_start_resize", &s.windowStartResize},
 
-		// Surface & DamageSurface (7)
+		// Surface & DamageSurface (7 core + 3 additive M3 EGL window)
 		{"zako_surface_metrics", &s.surfaceMetrics},
 		{"zako_surface_request_frame", &s.surfaceRequestFrame},
 		{"zako_surface_is_occluded", &s.surfaceIsOccluded},
@@ -194,6 +197,9 @@ func symbolTable(s *symbols) []symbolEntry {
 		{"zako_surface_set_cursor", &s.surfaceSetCursor},
 		{"zako_surface_set_text_input", &s.surfaceSetTextInput},
 		{"zako_surface_native_handles", &s.surfaceNativeHandles},
+		{"zako_surface_egl_window_create", &s.surfaceEglWindowCreate},
+		{"zako_surface_egl_window_resize", &s.surfaceEglWindowResize},
+		{"zako_surface_egl_window_destroy", &s.surfaceEglWindowDestroy},
 
 		// Tray (8)
 		{"zako_tray_create", &s.trayCreate},

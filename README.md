@@ -4,18 +4,35 @@ Zero-GTK Wayland/Linux native shell core and C ABI v0 library (`libzakochan.so`)
 
 ## Workspace Layout
 
-- `crates/zako-core` — Protocol-independent core logic (`#![forbid(unsafe_code)]`): `text-input-v3` IME state machine, fractional scaling & layer-drag geometry, clipboard MIME/URI helpers, and input/scroll normalization.
-- `crates/zako-present` — Pixel format conversion (`wl_shm` ARGB8888, incremental damage blit, SNI big-endian ARGB32) and presentation backend features (`shm` default; `wgpu` and `egl` planned).
-- `crates/zako-ffi` — Frozen C ABI v0 shared/static library (`libzakochan.so`) and C11 header (`crates/zako-ffi/include/zakochan.h`).
-- `bindings/go` — Go ABI v0 struct/constant definitions (`structs.HostLayout`, `CGO_ENABLED=0` / `purego` compatible).
-- `docs/abi-v0.md` — C ABI v0 contract, threading/shutdown rules, and `mygo/internal/platform` mapping.
+- `crates/zako-core` — Protocol-independent core logic (`#![forbid(unsafe_code)]`, zero third-party deps): `text-input-v3` IME state machine, fractional scaling & layer-drag geometry, clipboard MIME/URI helpers, and input/scroll normalization.
+- `crates/zako-present` — Pixel format conversion (`wl_shm` ARGB8888, incremental damage blit, SNI big-endian ARGB32; default `shm` build is `#![forbid(unsafe_code)]`) plus optional `wgpu` (transparent Vulkan/GLES Wayland presentation for Rust hosts) and `egl` (dynamically loaded `wl_egl_window` + OpenGL 3.3 Core / GLES 3.0 context) backends.
+- `crates/zako-wayland` — Single-threaded `calloop` + SCTK Wayland runtime (`zwlr_layer_shell_v1`, `xdg_toplevel` / `xdg_decoration` / `xdg_popup`, `wp_viewporter` + `wp_fractional_scale_v1`, multi-buffer `wl_shm` incremental damage, `zwp_text_input_v3`, clipboard/DnD, `ksni` tray, isolated `ashpd` portal worker, and optional managed `wl_egl_window` lifecycle).
+- `crates/zako-ffi` — C ABI v0 library (`cdylib` `libzakochan.so` + `rlib`, **73 exported `zako_*` symbols**) and C11 header (`crates/zako-ffi/include/zakochan.h`).
+- `bindings/go` — Zero-cgo (`CGO_ENABLED=0` / `purego`) Go bindings (`structs.HostLayout`, `amd64`/`arm64`/`loong64`).
+- `docs/abi-v0.md` — C ABI v0 contract, threading/shutdown/EGL lifecycle rules, and `mygo/internal/platform` mapping.
+- `docs/scene-reuse-assessment.md` — Technical assessment for sharing `zako-core` / `zako-present` / `zako-wayland` primitives with `scene`.
+
+## Prebuilt Shared Library Variants (`cdylib`)
+
+| Variant | Build Command | `zako_build_features()` | Description |
+| --- | --- | --- | --- |
+| `shm` (default) | `cargo build --locked --release -p zako-ffi` | `0x1` (`SHM`) | Pure `wl_shm` software presentation; zero Vulkan/EGL/GL/DRM/Mesa/GTK dynamic links. |
+| `egl` | `cargo build --locked --release -p zako-ffi --features egl` | `0x5` (`SHM \| EGL`) | Adds managed `wl_egl_window` lifecycle (`zako_surface_egl_window_*`) via runtime `dlopen` (`libwayland-egl.so.1`) for MyGo / OpenGL hosts. |
+
+> Note: `ZAKO_FEATURE_WGPU` (`0x2`) targets Rust `zako-present` / `rlib` hosts consuming `WgpuSurface` directly; both `shm` and `egl` `cdylib` artifacts export the exact same 73 `zako_*` symbols (`zako_surface_egl_window_*` cleanly returns `ZAKO_ERR_UNSUPPORTED` on `shm` builds).
 
 ## Quick Verification
 
 ```bash
-cargo test --workspace --all-features
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-(cd bindings/go && go test ./... && go vet ./...)
+cargo check --locked --no-default-features -p zako-present -p zako-wayland -p zako-ffi
+cargo test --locked --workspace
+cargo test --locked --workspace --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c crates/zako-ffi/include/zakochan.h
+clang -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c crates/zako-ffi/include/zakochan.h
+cargo build --locked --release -p zako-ffi
+bash scripts/verify-release-artifact.sh --variant shm --so target/release/libzakochan.so
+(cd bindings/go && CGO_ENABLED=0 go test -count=1 ./... && go test -count=1 -race ./... && go vet ./...)
 ```
 
 ## License

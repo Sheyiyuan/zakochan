@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version label (e.g. v0.1.0); defaults to git ref/short SHA"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            ver="$INPUT_VERSION"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            ver="${GITHUB_REF_NAME}"
+          else
+            ver="dev-${GITHUB_SHA::7}"
+          fi
+          if [[ ! "$ver" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "ERROR: Invalid release version label: $ver" >&2
+            exit 1
+          fi
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux Wayland & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libwayland-dev \
+            libxkbcommon-dev \
+            gcc \
+            binutils \
+            python3
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build, verify, and package shm variant
+        env:
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+          REL_ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p dist stage
+          cargo build --locked --release -p zako-ffi
+          cp target/release/libzakochan.so stage/libzakochan-shm.so
+          bash scripts/verify-release-artifact.sh \
+            --variant shm \
+            --so stage/libzakochan-shm.so \
+            --package \
+            --version "$REL_VERSION" \
+            --arch "$REL_ARCH" \
+            --out-dir dist
+
+      - name: Build, verify, and package egl variant
+        env:
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+          REL_ARCH: ${{ matrix.arch }}
+        run: |
+          cargo build --locked --release -p zako-ffi --features egl
+          cp target/release/libzakochan.so stage/libzakochan-egl.so
+          bash scripts/verify-release-artifact.sh \
+            --variant egl \
+            --so stage/libzakochan-egl.so \
+            --compare-symbols stage/libzakochan-shm.so \
+            --package \
+            --version "$REL_VERSION" \
+            --arch "$REL_ARCH" \
+            --out-dir dist
+
+      - name: Upload release archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: zakochan-linux-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: zakochan-linux-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify archive checksums and generate combined SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum -c *.tar.gz.sha256
+          LC_ALL=C sha256sum zakochan-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/zakochan-*.tar.gz
+            release-assets/SHA256SUMS

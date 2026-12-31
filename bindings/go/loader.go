@@ -10,8 +10,8 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// Open loads libzakochan.so, resolves all 70 C ABI v0 symbols (64 frozen core +
-// 5 additive M2 Portal + 1 additive M2 Clipboard format probe symbols), and
+// Open loads libzakochan.so, resolves all 73 C ABI v0 symbols (64 frozen core +
+// 6 additive M2 Portal/Clipboard + 3 additive M3 EGL window symbols), and
 // verifies that zako_abi_version() matches ABIVersion (0).
 //
 // When path is empty, Open probes in order:

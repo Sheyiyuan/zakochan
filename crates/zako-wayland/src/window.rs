@@ -73,7 +73,11 @@ pub enum WindowRole {
     Popup(Box<PopupWindowState>),
 }
 
-/// A managed Wayland window (either `zwlr_layer_shell_v1` or `xdg_toplevel`).
+/// A managed Wayland window (`zwlr_layer_shell_v1`, `xdg_toplevel`, or `xdg_popup`).
+///
+/// Field drop order invariant: `surface` MUST remain declared strictly before `role`
+/// so `surface.egl_window`, `viewport`, and `fractional_scale_obj` always drop before
+/// the role object tears down the underlying `wl_surface`.
 pub struct ManagedWindow {
     pub id: u64,
     pub visible: bool,
@@ -84,6 +88,7 @@ pub struct ManagedWindow {
     pub input_region: InputRegion,
     pub ignore_mouse_events: bool,
     pub cursor_shape: CursorShape,
+    /// Must stay declared before `role` (enforces drop order before `wl_surface`).
     pub surface: ShmSurfaceState,
     pub role: WindowRole,
 }

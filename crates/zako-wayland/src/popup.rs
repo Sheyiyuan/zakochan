@@ -627,6 +627,7 @@ impl PopupHandler for WaylandState {
                     emit_renew = win.surface.pending_frame.is_none();
                 }
             }
+            win.surface.sync_viewport_scale(surface);
             win.surface.flush_pending_frame(surface, &self.shm, qh);
             win.surface.flush_pending_frame_request(surface, qh);
 

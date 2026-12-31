@@ -114,6 +114,10 @@ pub struct PendingFrame {
 
 /// Wayland surface presentation state owned by each [`crate::window::ManagedWindow`].
 pub struct ShmSurfaceState {
+    /// Must remain the first field so `wl_egl_window` is dropped strictly before
+    /// any protocol object or parent `wl_surface`.
+    #[cfg(feature = "egl")]
+    pub egl_window: Option<zako_present::egl_window::WaylandEglWindow>,
     pub viewport: Option<WpViewport>,
     pub fractional_scale_obj: Option<WpFractionalScaleV1>,
     pub pool: Option<SlotPool>,
@@ -127,6 +131,7 @@ pub struct ShmSurfaceState {
     pub refresh_hz: f64,
     pub configured: bool,
     pub has_attached_buffer: bool,
+    pub external_gpu_active: bool,
     pub frame_pending: bool,
     pub frame_request_pending: bool,
     pub occluded: bool,
@@ -137,6 +142,8 @@ impl ShmSurfaceState {
     pub fn new(logical_width: u32, logical_height: u32, initial_scale: Option<f64>, refresh_hz: f64) -> Self {
         let initial_eff = initial_scale.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0);
         Self {
+            #[cfg(feature = "egl")]
+            egl_window: None,
             viewport: None,
             fractional_scale_obj: None,
             pool: None,
@@ -150,6 +157,7 @@ impl ShmSurfaceState {
             refresh_hz: if refresh_hz > 0.0 { refresh_hz } else { 60.0 },
             configured: false,
             has_attached_buffer: false,
+            external_gpu_active: false,
             frame_pending: false,
             frame_request_pending: false,
             occluded: true,
@@ -207,6 +215,11 @@ impl ShmSurfaceState {
     /// Intentionally preserves `self.pending_frame`; callers clear it explicitly on
     /// `hide_window` / `destroy_window`.
     pub fn detach_protocols(&mut self) {
+        #[cfg(feature = "egl")]
+        {
+            // Destroy wl_egl_window strictly before its parent wl_surface is dropped.
+            self.egl_window = None;
+        }
         self.slots.clear();
         self.slot_dims = (0, 0);
         self.pool = None;
@@ -218,8 +231,28 @@ impl ShmSurfaceState {
         }
         self.configured = false;
         self.has_attached_buffer = false;
+        self.external_gpu_active = false;
         self.frame_pending = false;
         self.frame_request_pending = false;
+    }
+
+    /// Synchronize `wp_viewport` destination or integer `buffer_scale` on `wl_surface`
+    /// so external GPU (`wgpu`/EGL) and SHM buffers match logical dimensions under HiDPI.
+    pub fn sync_viewport_scale(&self, wl_surface: &wl_surface::WlSurface) {
+        if let Some(vp) = &self.viewport {
+            wl_surface.set_buffer_scale(1);
+            vp.set_destination(
+                self.logical_width.max(1) as i32,
+                self.logical_height.max(1) as i32,
+            );
+        } else {
+            wl_surface.set_buffer_scale(self.integer_scale.max(1));
+        }
+    }
+
+    /// Returns `true` when `wl_surface.frame()` can be registered immediately.
+    pub fn can_request_frame(&self) -> bool {
+        self.configured && (self.has_attached_buffer || self.external_gpu_active)
     }
 
     pub fn clear_pending_frame(&mut self) {
@@ -259,8 +292,8 @@ impl ShmSurfaceState {
     }
 
     /// Request a compositor frame callback if one is not already pending.
-    /// Defers until initial `configure` and first buffer attach so we never
-    /// commit a bufferless `wl_surface.frame()` that could stall permanently.
+    /// Defers until initial `configure` and either first SHM buffer attach or
+    /// external GPU (`wgpu`/EGL) activation so bufferless commits never stall.
     pub fn request_frame(
         &mut self,
         wl_surface: Option<&wl_surface::WlSurface>,
@@ -272,7 +305,7 @@ impl ShmSurfaceState {
         let Some(surface) = wl_surface else {
             return;
         };
-        if !self.configured || !self.has_attached_buffer {
+        if !self.can_request_frame() {
             self.frame_request_pending = true;
             return;
         }
@@ -282,17 +315,13 @@ impl ShmSurfaceState {
         self.frame_request_pending = false;
     }
 
-    /// Flush a deferred `request_frame` once the surface is configured and has an attached buffer.
+    /// Flush a deferred `request_frame` once the surface is ready to receive frame callbacks.
     pub fn flush_pending_frame_request(
         &mut self,
         wl_surface: &wl_surface::WlSurface,
         qh: &QueueHandle<WaylandState>,
     ) {
-        if self.configured
-            && self.has_attached_buffer
-            && self.frame_request_pending
-            && !self.frame_pending
-        {
+        if self.can_request_frame() && self.frame_request_pending && !self.frame_pending {
             wl_surface.frame(qh, wl_surface.clone());
             wl_surface.commit();
             self.frame_pending = true;
@@ -721,7 +750,11 @@ mod tests {
     #[test]
     fn detach_protocols_preserves_pending_frame_and_resets_buffer_state() {
         let mut surf = ShmSurfaceState::new(100, 80, Some(1.0), 60.0);
+        assert!(!surf.can_request_frame());
         surf.configured = true;
+        assert!(!surf.can_request_frame());
+        surf.external_gpu_active = true;
+        assert!(surf.can_request_frame());
         surf.has_attached_buffer = true;
         surf.frame_pending = true;
         surf.frame_request_pending = true;
@@ -731,6 +764,8 @@ mod tests {
         surf.detach_protocols();
         assert!(!surf.configured);
         assert!(!surf.has_attached_buffer);
+        assert!(!surf.external_gpu_active);
+        assert!(!surf.can_request_frame());
         assert!(!surf.frame_pending);
         assert!(!surf.frame_request_pending);
         assert!(surf.pending_frame.is_some(), "detach_protocols must preserve staged pending_frame");

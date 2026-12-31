@@ -11,3 +11,8 @@ license = "MIT OR Apache-2.0"
 zako-core = { path = "crates/zako-core" }
 zako-present = { path = "crates/zako-present", default-features = false }
 zako-wayland = { path = "crates/zako-wayland" }
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

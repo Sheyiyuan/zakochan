@@ -315,6 +315,7 @@ impl CompositorHandler for WaylandState {
         };
         if let Some(win) = self.windows.get_mut(&win_id) {
             win.surface.integer_scale = new_factor.max(1);
+            win.surface.sync_viewport_scale(surface);
         }
         if self.pointer_window_id == Some(win_id) {
             self.apply_cursor_for_window(win_id, true);
@@ -509,6 +510,7 @@ impl LayerShellHandler for WaylandState {
                     emit_renew = win.surface.pending_frame.is_none();
                 }
             }
+            win.surface.sync_viewport_scale(surface);
             win.surface.flush_pending_frame(surface, &self.shm, qh);
             win.surface.flush_pending_frame_request(surface, qh);
 
@@ -616,6 +618,7 @@ impl WindowHandler for WaylandState {
                     emit_renew = win.surface.pending_frame.is_none();
                 }
             }
+            win.surface.sync_viewport_scale(surface);
             win.surface.flush_pending_frame(surface, &self.shm, qh);
             win.surface.flush_pending_frame_request(surface, qh);
 

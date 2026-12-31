@@ -21,6 +21,8 @@ mod tests;
 mod tests_cr;
 #[cfg(test)]
 mod tests_m2;
+#[cfg(test)]
+mod tests_m3;
 
 pub use abi::*;
 pub use app::*;
@@ -152,6 +154,7 @@ pub(crate) fn map_wayland_err(err: WaylandError) -> ZakoStatus {
         WaylandError::NotFound => ZAKO_ERR_NOT_FOUND,
         WaylandError::Unsupported(_) => ZAKO_ERR_UNSUPPORTED,
         WaylandError::Backend(_) => ZAKO_ERR_BACKEND,
+        WaylandError::AlreadyRunning(_) => ZAKO_ERR_ALREADY_RUNNING,
     }
 }
 

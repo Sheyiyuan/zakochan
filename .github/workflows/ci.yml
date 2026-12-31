@@ -30,6 +30,7 @@ jobs:
             pkg-config \
             libwayland-dev \
             libxkbcommon-dev \
+            xvfb \
             gcc \
             clang \
             binutils \
@@ -62,7 +63,7 @@ jobs:
 
       - name: Rust feature matrix check (--locked)
         run: |
-          cargo check --locked --no-default-features -p zako-present -p zako-wayland -p zako-ffi
+          cargo check --locked --no-default-features -p zako-present -p zako-desktop -p zako-wayland -p zako-x11 -p zako-ffi
           cargo check --locked -p zako-present --no-default-features --features wgpu
           cargo check --locked -p zako-present --no-default-features --features egl
           cargo check --locked -p zako-wayland --features egl
@@ -73,6 +74,9 @@ jobs:
 
       - name: Rust test (all-features shm+wgpu+egl)
         run: cargo test --locked --workspace --all-features
+
+      - name: Rust X11 end-to-end tests under Xvfb
+        run: xvfb-run -a cargo test --locked -p zako-ffi tests_x11
 
       - name: Rust clippy (default shm-only)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings

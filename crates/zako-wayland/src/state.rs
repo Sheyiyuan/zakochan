@@ -47,13 +47,12 @@ use wayland_protocols::wp::{
 use zako_core::{CursorShape, Modifiers, geometry::scale_changed, input::MouseButton};
 
 use crate::{
-    AppEvent, PendingEvent, SurfaceEventData, WindowEvent,
+    AppEvent, PendingEvent, SurfaceEventData, TrayChannelMsg, TrayHandle, WindowEvent,
     clipboard::ClipboardState,
     cursor::FallbackCursorState,
     ime::ImeState,
     layer_geometry::layer_global_origin_from_margins,
     output::collect_output_entries,
-    tray::{TrayChannelMsg, TrayHandle},
     window::{ManagedWindow, WindowRole},
 };
 

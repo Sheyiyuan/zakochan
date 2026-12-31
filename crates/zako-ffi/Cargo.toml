@@ -17,4 +17,6 @@ egl = ["zako-present/egl", "zako-wayland/egl"]
 [dependencies]
 zako-core.workspace = true
 zako-present.workspace = true
+zako-desktop.workspace = true
 zako-wayland.workspace = true
+zako-x11.workspace = true

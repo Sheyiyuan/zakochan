@@ -7,8 +7,8 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use zako_wayland::{
-    FileDialogParams, NotificationParams, WaylandError, validate_and_parse_open_uri,
+use zako_desktop::{
+    FileDialogParams, NotificationParams, RuntimeError, validate_and_parse_open_uri,
 };
 
 use crate::abi::*;
@@ -54,8 +54,8 @@ unsafe fn parse_file_dialog_config(
 /// KWin/Mutter do not flag the application as unresponsive.
 fn wait_for_dialog_result(
     app_ref: &ZakoApp,
-    rx: mpsc::Receiver<Result<String, WaylandError>>,
-) -> Result<String, WaylandError> {
+    rx: mpsc::Receiver<Result<String, RuntimeError>>,
+) -> Result<String, RuntimeError> {
     loop {
         match rx.recv_timeout(DIALOG_POLL_INTERVAL) {
             Ok(res) => return res,
@@ -65,7 +65,7 @@ fn wait_for_dialog_result(
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(WaylandError::Backend(
+                return Err(RuntimeError::Backend(
                     "portal worker disconnected".into(),
                 ));
             }

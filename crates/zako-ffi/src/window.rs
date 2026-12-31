@@ -1,7 +1,7 @@
 //! Window and InputRegion FFI symbols.
 
 use zako_core::{InputRegion, KeyboardInteractivity, Layer, Rect, Size};
-use zako_wayland::{
+use zako_desktop::{
     FlyoutAlign, FlyoutCreateParams, FlyoutSide, LayerCreateParams, ResizeEdge, WindowCreateParams,
 };
 
@@ -153,10 +153,15 @@ pub unsafe extern "C" fn zako_window_create(
             };
 
             match rt.create_window(params) {
-                Ok(id) => match write_aligned_out(out_window_id, id) {
-                    Ok(()) => ZAKO_OK,
-                    Err(code) => code,
-                },
+                Ok(id) => {
+                    if (cfg.flags & ZAKO_WIN_HAS_OPACITY) != 0 {
+                        let _ = rt.set_window_opacity(id, cfg.opacity);
+                    }
+                    match write_aligned_out(out_window_id, id) {
+                        Ok(()) => ZAKO_OK,
+                        Err(code) => code,
+                    }
+                }
                 Err(err) => map_wayland_err(err),
             }
         })
@@ -497,12 +502,13 @@ pub unsafe extern "C" fn zako_window_set_always_on_top(
 pub unsafe extern "C" fn zako_window_set_skip_taskbar(
     app: *mut ZakoApp,
     window_id: u64,
-    _skip_taskbar: u8,
+    skip_taskbar: u8,
 ) -> ZakoStatus {
     unsafe {
-        with_runtime(app, |rt| match rt.is_window_visible(window_id) {
-            Ok(_) => ZAKO_ERR_UNSUPPORTED,
-            Err(err) => map_wayland_err(err),
+        with_runtime_mut(app, |rt| {
+            rt.set_window_skip_taskbar(window_id, skip_taskbar != 0)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
         })
     }
 }
@@ -514,7 +520,7 @@ pub unsafe extern "C" fn zako_window_set_opacity(
     opacity: *const f64,
 ) -> ZakoStatus {
     unsafe {
-        with_runtime(app, |rt| {
+        with_runtime_mut(app, |rt| {
             let val = match read_aligned_ptr(opacity) {
                 Ok(v) => v,
                 Err(code) => return code,
@@ -522,10 +528,9 @@ pub unsafe extern "C" fn zako_window_set_opacity(
             if !val.is_finite() {
                 return ZAKO_ERR_INVALID_ARG;
             }
-            match rt.is_window_visible(window_id) {
-                Ok(_) => ZAKO_ERR_UNSUPPORTED,
-                Err(err) => map_wayland_err(err),
-            }
+            rt.set_window_opacity(window_id, val)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
         })
     }
 }

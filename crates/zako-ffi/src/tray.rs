@@ -1,6 +1,6 @@
 //! Tray (StatusNotifierItem / ksni) and Clipboard FFI symbols.
 
-use zako_wayland::{PixelFormat, TrayCreateParams};
+use zako_desktop::{PixelFormat, TrayCreateParams};
 
 use crate::abi::*;
 use crate::{

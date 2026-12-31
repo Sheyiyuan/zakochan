@@ -718,7 +718,9 @@ func TestOpenSharedLibraryIntegration(t *testing.T) {
 		lib.Path(), lib.ABIVersion(), features,
 		lib.HasFeature(FeatureSHM), lib.HasFeature(FeatureWGPU), lib.HasFeature(FeatureEGL))
 
-	if os.Getenv("WAYLAND_DISPLAY") != "" {
+	hasDisplay := os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("DISPLAY") != ""
+	isX11Backend := os.Getenv("ZAKO_BACKEND") == "x11" || (os.Getenv("ZAKO_BACKEND") == "" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != "")
+	if hasDisplay {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
@@ -794,15 +796,15 @@ func TestOpenSharedLibraryIntegration(t *testing.T) {
 		if err := win.ShowInactive(); err != nil {
 			t.Fatalf("ShowInactive failed: %v", err)
 		}
-		if !lib.HasFeature(FeatureEGL) {
+		if !lib.HasFeature(FeatureEGL) || isX11Backend {
 			if ptr, err := win.CreateEglWindow(128, 96); ptr != 0 || !errors.Is(err, ErrUnsupported) {
-				t.Fatalf("shm-only CreateEglWindow = (%#x, %v), want (0, ErrUnsupported)", ptr, err)
+				t.Fatalf("CreateEglWindow (egl=%v x11=%v) = (%#x, %v), want (0, ErrUnsupported)", lib.HasFeature(FeatureEGL), isX11Backend, ptr, err)
 			}
 			if err := win.ResizeEglWindow(160, 120, 0, 0); !errors.Is(err, ErrUnsupported) {
-				t.Fatalf("shm-only ResizeEglWindow = %v, want ErrUnsupported", err)
+				t.Fatalf("ResizeEglWindow (egl=%v x11=%v) = %v, want ErrUnsupported", lib.HasFeature(FeatureEGL), isX11Backend, err)
 			}
 			if err := win.DestroyEglWindow(); !errors.Is(err, ErrUnsupported) {
-				t.Fatalf("shm-only DestroyEglWindow = %v, want ErrUnsupported", err)
+				t.Fatalf("DestroyEglWindow (egl=%v x11=%v) = %v, want ErrUnsupported", lib.HasFeature(FeatureEGL), isX11Backend, err)
 			}
 		} else {
 			ptr, err := win.CreateEglWindow(128, 96)

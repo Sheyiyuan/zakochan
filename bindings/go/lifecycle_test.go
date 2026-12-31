@@ -297,8 +297,8 @@ func TestAppReentrantCallbacksAndDestroyGuardNoDeadlock(t *testing.T) {
 }
 
 func TestSharedLibraryAppConcurrentDestroyIntegration(t *testing.T) {
-	if os.Getenv("WAYLAND_DISPLAY") == "" {
-		t.Skip("WAYLAND_DISPLAY not set; skipping live Wayland .so stress test")
+	if os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") == "" {
+		t.Skip("WAYLAND_DISPLAY and DISPLAY not set; skipping live .so stress test")
 	}
 	var candidates []string
 	if env := os.Getenv("ZAKOCHAN_LIB"); env != "" {

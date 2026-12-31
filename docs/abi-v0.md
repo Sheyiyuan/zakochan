@@ -4,7 +4,7 @@ Header: [`crates/zako-ffi/include/zakochan.h`](../crates/zako-ffi/include/zakoch
 Implementation crate: [`crates/zako-ffi`](../crates/zako-ffi/src/lib.rs)  
 Go bindings: [`bindings/go`](../bindings/go/abi.go)
 
-`zakochan` exposes a stable, zero-GTK Wayland/Linux native shell library (`libzakochan.so`) designed to be consumed from Go via `purego` (`CGO_ENABLED=0`) as well as C/C++ or Rust hosts.
+`zakochan` exposes a stable, zero-GTK, zero-`libX11`/zero-`libxcb` Wayland + pure-Rust X11 native shell library (`libzakochan.so`) designed to be consumed from Go via `purego` (`CGO_ENABLED=0`) as well as C/C++ or Rust hosts. Backend selection is controlled via `ZAKO_BACKEND=auto|wayland|x11`.
 
 ---
 
@@ -75,3 +75,4 @@ Aligned with `mygo/internal/platform`:
 - **M1 (`ZK-002`)**: `calloop` + SCTK loop, `zwlr_layer_shell_v1`, fractional scale + `wp_viewporter`, `wl_shm` multi-buffer incremental damage, `ksni` tray, portal dark theme, and `mygo` Wayland/X11 router.
 - **M2 (`ZK-003`)**: `xdg_toplevel` / `xdg_decoration` / `xdg_popup`, `zwp_text_input_v3` (including KWin `Layer::Top` avoidance and double-commit), clipboard/DnD, portal dialogs/notifications.
 - **M3 (`ZK-004`)**: `zako-present` `wgpu` / `egl` GPU submission channels, managed `wl_egl_window` C ABI (`zako_surface_egl_window_*`), HiDPI `wp_viewport` + `request_frame` GPU synchronization, and stripped/LTO prebuilt `cdylib` release artifacts (`shm` and `egl` variants).
+- **M4 (`ZK-005`)**: Shared `zako-desktop` crate (`PortalWorker` / `ThemeWatcher` / `TrayHandle` + runtime contracts), pure-Rust `zako-x11` backend (`x11rb::RustConnection` + `MIT-SHM` + `SHAPE` + RandR + ICCCM clipboard/`INCR` + `Xdnd` v5 + direct Fcitx5 D-Bus IME via `zbus`, zero `libX11`/`libxcb`), and `ZAKO_BACKEND=auto|wayland|x11` dual-backend routing in `zako-ffi` (enabling `zako_window_set_skip_taskbar` and `zako_window_set_opacity` on X11 while preserving all 73 symbols and 24 structs unchanged).

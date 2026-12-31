@@ -7,7 +7,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use calloop::{EventLoop, LoopSignal, channel::Event as ChannelEvent, ping};
+use calloop::{EventLoop, channel::Event as ChannelEvent, ping};
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     activation::ActivationState,
@@ -31,45 +31,17 @@ use wayland_protocols::wp::{
 use zako_core::{CursorShape, DisplayInfo, InputRegion, Modifiers, Rect, Size};
 
 use crate::{
-    AppEvent, NativeHandles, PendingEvent, PixelFormat, ResizeEdge, RuntimeConfig, SurfaceMetrics,
-    TextInputParams, TrayCreateParams, WaylandError, WindowCreateParams,
+    AppEvent, ControlHandle, NativeHandles, PendingEvent, PixelFormat, PortalWorker, ResizeEdge,
+    RuntimeConfig, SurfaceMetrics, TextInputParams, TrayChannelMsg, TrayCreateParams, TrayHandle,
+    WaylandError, WindowCreateParams,
     clipboard::ClipboardState,
     cursor::FallbackCursorState,
     ime::ImeState,
     output::collect_displays,
-    portal::PortalWorker,
     state::WaylandState,
     surface::ShmSurfaceState,
     theme,
-    tray::{TrayChannelMsg, TrayHandle},
 };
-
-/// Thread-safe, lock-free handle for signaling, waking, and quitting a
-/// [`WaylandRuntime`] from any thread without touching `RefCell`.
-#[derive(Clone)]
-pub struct ControlHandle {
-    dispatch_ping: ping::Ping,
-    loop_signal: LoopSignal,
-    quit_requested: Arc<AtomicBool>,
-}
-
-impl ControlHandle {
-    /// Schedule a coalesced `AppEvent::Dispatch` on the main thread.
-    pub fn signal(&self) {
-        self.dispatch_ping.ping();
-    }
-
-    /// Wake a blocking `step()` call immediately.
-    pub fn wake(&self) {
-        self.loop_signal.wakeup();
-    }
-
-    /// Request the event loop to quit (`QuitRequested` will be evaluated on the main thread).
-    pub fn request_quit(&self) {
-        self.quit_requested.store(true, Ordering::Release);
-        self.loop_signal.wakeup();
-    }
-}
 
 /// Main-thread Wayland runtime combining `calloop`, SCTK, `ksni`, and `ashpd`.
 pub struct WaylandRuntime {
@@ -244,11 +216,7 @@ impl WaylandRuntime {
         let theme_watcher = theme::spawn_theme_watcher(theme_tx);
 
         let quit_requested = Arc::new(AtomicBool::new(false));
-        let control = ControlHandle {
-            dispatch_ping,
-            loop_signal,
-            quit_requested: Arc::clone(&quit_requested),
-        };
+        let control = ControlHandle::new(dispatch_ping, loop_signal, Arc::clone(&quit_requested));
 
         Ok((
             Self {

@@ -9,6 +9,7 @@
 
 pub mod abi;
 pub mod app;
+mod backend;
 mod dispatch;
 pub mod portal;
 pub mod surface;
@@ -23,6 +24,8 @@ mod tests_cr;
 mod tests_m2;
 #[cfg(test)]
 mod tests_m3;
+#[cfg(test)]
+mod tests_x11;
 
 pub use abi::*;
 pub use app::*;
@@ -38,7 +41,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, ThreadId};
 
-use zako_wayland::{ControlHandle, WaylandError, WaylandRuntime};
+use zako_desktop::{ControlHandle, RuntimeError};
+
+pub(crate) use backend::BackendRuntime;
 
 /// Opaque runtime application state owned by `zako-ffi`.
 ///
@@ -58,8 +63,8 @@ pub struct ZakoApp {
     pub(crate) control: ControlHandle,
     /// Immutable C callbacks registered at `zako_app_create`.
     pub(crate) callbacks: ZakoAppCallbacks,
-    /// Main-thread-only Wayland runtime state.
-    pub(crate) runtime: RefCell<WaylandRuntime>,
+    /// Main-thread-only display backend runtime (Wayland or X11).
+    pub(crate) runtime: RefCell<BackendRuntime>,
 }
 
 pub(crate) struct InFlightGuard<'a>(&'a ZakoApp);
@@ -115,13 +120,13 @@ impl ZakoApp {
         InFlightGuard(self)
     }
 
-    pub(crate) fn try_runtime(&self) -> Result<Ref<'_, WaylandRuntime>, ZakoStatus> {
+    pub(crate) fn try_runtime(&self) -> Result<Ref<'_, BackendRuntime>, ZakoStatus> {
         self.runtime
             .try_borrow()
             .map_err(|_| ZAKO_ERR_ALREADY_RUNNING)
     }
 
-    pub(crate) fn try_runtime_mut(&self) -> Result<RefMut<'_, WaylandRuntime>, ZakoStatus> {
+    pub(crate) fn try_runtime_mut(&self) -> Result<RefMut<'_, BackendRuntime>, ZakoStatus> {
         self.runtime
             .try_borrow_mut()
             .map_err(|_| ZAKO_ERR_ALREADY_RUNNING)
@@ -148,15 +153,17 @@ pub(crate) fn ffi_catch_void(f: impl FnOnce()) {
     let _ = catch_unwind(AssertUnwindSafe(f));
 }
 
-pub(crate) fn map_wayland_err(err: WaylandError) -> ZakoStatus {
+pub(crate) fn map_runtime_err(err: RuntimeError) -> ZakoStatus {
     match err {
-        WaylandError::InvalidArg(_) => ZAKO_ERR_INVALID_ARG,
-        WaylandError::NotFound => ZAKO_ERR_NOT_FOUND,
-        WaylandError::Unsupported(_) => ZAKO_ERR_UNSUPPORTED,
-        WaylandError::Backend(_) => ZAKO_ERR_BACKEND,
-        WaylandError::AlreadyRunning(_) => ZAKO_ERR_ALREADY_RUNNING,
+        RuntimeError::InvalidArg(_) => ZAKO_ERR_INVALID_ARG,
+        RuntimeError::NotFound => ZAKO_ERR_NOT_FOUND,
+        RuntimeError::Unsupported(_) => ZAKO_ERR_UNSUPPORTED,
+        RuntimeError::Backend(_) => ZAKO_ERR_BACKEND,
+        RuntimeError::AlreadyRunning(_) => ZAKO_ERR_ALREADY_RUNNING,
     }
 }
+
+pub(crate) use map_runtime_err as map_wayland_err;
 
 /// Validate that `app` is non-null, naturally aligned, and the caller is on the
 /// owning main thread before passing `&ZakoApp` to `f`.
@@ -186,7 +193,7 @@ pub(crate) unsafe fn with_main_thread_status(
 
 pub(crate) unsafe fn with_runtime(
     app: *const ZakoApp,
-    f: impl FnOnce(&WaylandRuntime) -> ZakoStatus,
+    f: impl FnOnce(&BackendRuntime) -> ZakoStatus,
 ) -> ZakoStatus {
     unsafe {
         with_main_thread_status(app, |app_ref| match app_ref.try_runtime() {
@@ -198,7 +205,7 @@ pub(crate) unsafe fn with_runtime(
 
 pub(crate) unsafe fn with_runtime_mut(
     app: *const ZakoApp,
-    f: impl FnOnce(&mut WaylandRuntime) -> ZakoStatus,
+    f: impl FnOnce(&mut BackendRuntime) -> ZakoStatus,
 ) -> ZakoStatus {
     unsafe {
         with_main_thread_status(app, |app_ref| match app_ref.try_runtime_mut() {

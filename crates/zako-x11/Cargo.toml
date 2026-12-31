@@ -1,0 +1,18 @@
+[package]
+name = "zako-x11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zako-core.workspace = true
+zako-present.workspace = true
+zako-desktop.workspace = true
+
+x11rb = { version = "0.14", default-features = false, features = ["randr", "render", "shape", "shm", "cursor", "resource_manager", "xkb"] }
+xkeysym = "0.2"
+calloop = "0.14"
+libc = "0.2"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+futures-util = "0.3"

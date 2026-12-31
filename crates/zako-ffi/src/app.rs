@@ -4,14 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use zako_wayland::{RuntimeConfig, WaylandRuntime};
+use zako_desktop::RuntimeConfig;
 
 use crate::abi::*;
 use crate::{
-    RunGuard, ZakoApp, check_out_ptr, drain_pending_callbacks, ffi_catch_status, ffi_catch_u8,
-    ffi_catch_u32, ffi_catch_void, map_wayland_err, read_aligned_ptr, read_sized_struct,
-    read_zako_str, with_main_thread, with_main_thread_status, with_runtime, with_runtime_mut,
-    write_aligned_out, zero_out_ptr,
+    BackendRuntime, RunGuard, ZakoApp, check_out_ptr, drain_pending_callbacks, ffi_catch_status,
+    ffi_catch_u8, ffi_catch_u32, ffi_catch_void, map_runtime_err, read_aligned_ptr,
+    read_sized_struct, read_zako_str, with_main_thread, with_main_thread_status, with_runtime,
+    with_runtime_mut, write_aligned_out, zero_out_ptr,
 };
 
 #[unsafe(no_mangle)]
@@ -135,13 +135,13 @@ pub unsafe extern "C" fn zako_app_create(
             Err(code) => return code,
         };
 
-        let (runtime, control) = match WaylandRuntime::new(RuntimeConfig {
+        let (runtime, control) = match BackendRuntime::new(RuntimeConfig {
             name,
             app_id,
             flags: cfg.flags,
         }) {
             Ok(pair) => pair,
-            Err(err) => return map_wayland_err(err),
+            Err(err) => return map_runtime_err(err),
         };
 
         let app = Box::new(ZakoApp {
@@ -226,7 +226,7 @@ pub unsafe extern "C" fn zako_app_run(app: *mut ZakoApp) -> ZakoStatus {
                     rt.dispatch_once(None)
                 };
                 if let Err(err) = res {
-                    return map_wayland_err(err);
+                    return map_runtime_err(err);
                 }
                 drain_pending_callbacks(app_ref);
             }
@@ -246,7 +246,7 @@ pub unsafe extern "C" fn zako_app_step(app: *mut ZakoApp) -> ZakoStatus {
                 rt.dispatch_once(None)
             };
             if let Err(err) = res {
-                return map_wayland_err(err);
+                return map_runtime_err(err);
             }
             drain_pending_callbacks(app_ref);
             ZAKO_OK

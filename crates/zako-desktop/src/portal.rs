@@ -29,7 +29,7 @@ use ashpd::{
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use zako_core::clipboard::file_uri_to_path;
 
-use crate::{FileDialogParams, NotificationParams, WaylandError, theme::map_color_scheme_is_dark};
+use crate::{FileDialogParams, NotificationParams, RuntimeError, theme::map_color_scheme_is_dark};
 
 /// Bounded timeout for non-interactive portal calls (`OpenURI`, `Notification`).
 const PORTAL_ACTION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,10 +43,10 @@ pub enum ParsedOpenUri {
 
 /// Validate and classify an `open_uri` target before consuming any staged
 /// activation token or dispatching to the background portal worker.
-pub fn validate_and_parse_open_uri(uri_str: &str) -> Result<ParsedOpenUri, WaylandError> {
+pub fn validate_and_parse_open_uri(uri_str: &str) -> Result<ParsedOpenUri, RuntimeError> {
     let trimmed = uri_str.trim();
     if trimmed.is_empty() {
-        return Err(WaylandError::InvalidArg("uri must not be empty".into()));
+        return Err(RuntimeError::InvalidArg("uri must not be empty".into()));
     }
     if trimmed.starts_with('/') {
         return Ok(ParsedOpenUri::LocalPath(PathBuf::from(trimmed)));
@@ -66,21 +66,21 @@ pub fn validate_and_parse_open_uri(uri_str: &str) -> Result<ParsedOpenUri, Wayla
                 .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     });
     if !has_valid_scheme {
-        return Err(WaylandError::InvalidArg(format!("invalid uri: {trimmed}")));
+        return Err(RuntimeError::InvalidArg(format!("invalid uri: {trimmed}")));
     }
     let uri = Uri::parse(trimmed)
-        .map_err(|err| WaylandError::InvalidArg(format!("invalid uri: {err}")))?;
+        .map_err(|err| RuntimeError::InvalidArg(format!("invalid uri: {err}")))?;
     Ok(ParsedOpenUri::RemoteUri(uri))
 }
 
 /// Open a local file or directory safely without blocking on named pipes (FIFOs)
 /// or special devices. Returns `(File, is_dir)`.
-pub fn open_local_path_nonblocking(path: &Path) -> Result<(File, bool), WaylandError> {
+pub fn open_local_path_nonblocking(path: &Path) -> Result<(File, bool), RuntimeError> {
     let meta = std::fs::metadata(path)
-        .map_err(|err| WaylandError::Backend(format!("stat failed: {err}")))?;
+        .map_err(|err| RuntimeError::Backend(format!("stat failed: {err}")))?;
     let ft = meta.file_type();
     if ft.is_fifo() || (!meta.is_file() && !meta.is_dir()) {
-        return Err(WaylandError::InvalidArg(
+        return Err(RuntimeError::InvalidArg(
             "cannot open FIFO or special file via portal".into(),
         ));
     }
@@ -88,13 +88,13 @@ pub fn open_local_path_nonblocking(path: &Path) -> Result<(File, bool), WaylandE
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
-        .map_err(|err| WaylandError::Backend(format!("open failed: {err}")))?;
+        .map_err(|err| RuntimeError::Backend(format!("open failed: {err}")))?;
     let fmeta = file
         .metadata()
-        .map_err(|err| WaylandError::Backend(format!("fstat failed: {err}")))?;
+        .map_err(|err| RuntimeError::Backend(format!("fstat failed: {err}")))?;
     let fft = fmeta.file_type();
     if fft.is_fifo() || (!fmeta.is_file() && !fmeta.is_dir()) {
-        return Err(WaylandError::InvalidArg(
+        return Err(RuntimeError::InvalidArg(
             "cannot open FIFO or special file via portal".into(),
         ));
     }
@@ -150,8 +150,8 @@ fn format_selected_uris(uris: &[Uri]) -> String {
         .join("\n")
 }
 
-fn map_ashpd_err(context: &str, err: AshpdError) -> WaylandError {
-    WaylandError::Backend(format!("{context}: {err}"))
+fn map_ashpd_err(context: &str, err: AshpdError) -> RuntimeError {
+    RuntimeError::Backend(format!("{context}: {err}"))
 }
 
 enum PortalJob {
@@ -161,28 +161,28 @@ enum PortalJob {
     },
     OpenFiles {
         params: FileDialogParams,
-        reply: mpsc::SyncSender<Result<String, WaylandError>>,
+        reply: mpsc::SyncSender<Result<String, RuntimeError>>,
     },
     SaveFile {
         params: FileDialogParams,
-        reply: mpsc::SyncSender<Result<String, WaylandError>>,
+        reply: mpsc::SyncSender<Result<String, RuntimeError>>,
     },
     OpenUri {
         target: ParsedOpenUri,
         token: Option<String>,
-        reply: mpsc::SyncSender<Result<(), WaylandError>>,
+        reply: mpsc::SyncSender<Result<(), RuntimeError>>,
     },
     ShowNotification {
         params: NotificationParams,
-        reply: mpsc::SyncSender<Result<(), WaylandError>>,
+        reply: mpsc::SyncSender<Result<(), RuntimeError>>,
     },
     RemoveNotification {
         id: String,
-        reply: mpsc::SyncSender<Result<(), WaylandError>>,
+        reply: mpsc::SyncSender<Result<(), RuntimeError>>,
     },
 }
 
-/// Managed single-thread Tokio portal executor bound to a [`crate::WaylandRuntime`]'s
+/// Managed single-thread Tokio portal executor bound to a [`backend runtime`]'s
 /// lifetime. Shuts down and joins its worker thread cleanly on [`Self::shutdown`]
 /// / [`Drop`] (zero thread leaks on `dlclose`).
 pub struct PortalWorker {
@@ -214,16 +214,16 @@ impl PortalWorker {
         }
     }
 
-    fn send_job(&self, job: PortalJob) -> Result<(), WaylandError> {
+    fn send_job(&self, job: PortalJob) -> Result<(), RuntimeError> {
         let guard = self
             .tx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(tx) = guard.as_ref() else {
-            return Err(WaylandError::Backend("portal worker is shut down".into()));
+            return Err(RuntimeError::Backend("portal worker is shut down".into()));
         };
         tx.send(job)
-            .map_err(|_| WaylandError::Backend("portal worker channel closed".into()))
+            .map_err(|_| RuntimeError::Backend("portal worker channel closed".into()))
     }
 
     /// Probe initial `color-scheme` dark preference using the worker's own
@@ -242,11 +242,11 @@ impl PortalWorker {
 
     /// Start an interactive Open File / Directory dialog on the background
     /// portal worker and return a receiver for the main thread to wait on
-    /// without holding `RefMut<WaylandRuntime>`.
+    /// without holding `RefMut<BackendRuntime>`.
     pub fn start_open_files(
         &self,
         params: FileDialogParams,
-    ) -> Result<mpsc::Receiver<Result<String, WaylandError>>, WaylandError> {
+    ) -> Result<mpsc::Receiver<Result<String, RuntimeError>>, RuntimeError> {
         let (reply, rx) = mpsc::sync_channel(1);
         self.send_job(PortalJob::OpenFiles { params, reply })?;
         Ok(rx)
@@ -256,7 +256,7 @@ impl PortalWorker {
     pub fn start_save_file(
         &self,
         params: FileDialogParams,
-    ) -> Result<mpsc::Receiver<Result<String, WaylandError>>, WaylandError> {
+    ) -> Result<mpsc::Receiver<Result<String, RuntimeError>>, RuntimeError> {
         let (reply, rx) = mpsc::sync_channel(1);
         self.send_job(PortalJob::SaveFile { params, reply })?;
         Ok(rx)
@@ -267,7 +267,7 @@ impl PortalWorker {
         &self,
         target: ParsedOpenUri,
         token: Option<String>,
-    ) -> Result<(), WaylandError> {
+    ) -> Result<(), RuntimeError> {
         let (reply, rx) = mpsc::sync_channel(1);
         self.send_job(PortalJob::OpenUri {
             target,
@@ -275,31 +275,31 @@ impl PortalWorker {
             reply,
         })?;
         rx.recv()
-            .unwrap_or_else(|_| Err(WaylandError::Backend("portal worker exited".into())))
+            .unwrap_or_else(|_| Err(RuntimeError::Backend("portal worker exited".into())))
     }
 
     /// Show or replace a desktop notification via `org.freedesktop.portal.Notification`.
-    pub fn show_notification(&self, params: NotificationParams) -> Result<(), WaylandError> {
+    pub fn show_notification(&self, params: NotificationParams) -> Result<(), RuntimeError> {
         if params.id.is_empty() {
-            return Err(WaylandError::InvalidArg(
+            return Err(RuntimeError::InvalidArg(
                 "notification id must not be empty".into(),
             ));
         }
         if params.title.is_empty() {
-            return Err(WaylandError::InvalidArg(
+            return Err(RuntimeError::InvalidArg(
                 "notification title must not be empty".into(),
             ));
         }
         let (reply, rx) = mpsc::sync_channel(1);
         self.send_job(PortalJob::ShowNotification { params, reply })?;
         rx.recv()
-            .unwrap_or_else(|_| Err(WaylandError::Backend("portal worker exited".into())))
+            .unwrap_or_else(|_| Err(RuntimeError::Backend("portal worker exited".into())))
     }
 
     /// Remove a previously shown desktop notification by id.
-    pub fn remove_notification(&self, id: &str) -> Result<(), WaylandError> {
+    pub fn remove_notification(&self, id: &str) -> Result<(), RuntimeError> {
         if id.is_empty() {
-            return Err(WaylandError::InvalidArg(
+            return Err(RuntimeError::InvalidArg(
                 "notification id must not be empty".into(),
             ));
         }
@@ -309,7 +309,7 @@ impl PortalWorker {
             reply,
         })?;
         rx.recv()
-            .unwrap_or_else(|_| Err(WaylandError::Backend("portal worker exited".into())))
+            .unwrap_or_else(|_| Err(RuntimeError::Backend("portal worker exited".into())))
     }
 
     /// Signal the background Tokio runtime to exit and join the worker thread.
@@ -351,13 +351,13 @@ impl Drop for PortalWorker {
 
 async fn ensure_session_conn(
     cached: &mut Option<zbus::Connection>,
-) -> Result<zbus::Connection, WaylandError> {
+) -> Result<zbus::Connection, RuntimeError> {
     if let Some(conn) = cached.as_ref() {
         return Ok(conn.clone());
     }
     let conn = zbus::Connection::session()
         .await
-        .map_err(|err| WaylandError::Backend(format!("D-Bus session connect failed: {err}")))?;
+        .map_err(|err| RuntimeError::Backend(format!("D-Bus session connect failed: {err}")))?;
     *cached = Some(conn.clone());
     Ok(conn)
 }
@@ -452,7 +452,7 @@ async fn exec_probe_dark(cached: &mut Option<zbus::Connection>, timeout: Duratio
             maybe_invalidate_conn(cached, &err);
             map_ashpd_err("portal color_scheme failed", err)
         })?;
-        Ok::<bool, WaylandError>(map_color_scheme_is_dark(scheme))
+        Ok::<bool, RuntimeError>(map_color_scheme_is_dark(scheme))
     };
     matches!(tokio::time::timeout(timeout, task).await, Ok(Ok(true)))
 }
@@ -460,7 +460,7 @@ async fn exec_probe_dark(cached: &mut Option<zbus::Connection>, timeout: Duratio
 async fn exec_open_files(
     cached: &mut Option<zbus::Connection>,
     params: FileDialogParams,
-) -> Result<String, WaylandError> {
+) -> Result<String, RuntimeError> {
     let conn = ensure_session_conn(cached).await?;
     let filters = parse_file_filters(&params.filters_spec);
     let mut req = FcOpenFileRequest::default()
@@ -503,7 +503,7 @@ async fn exec_open_files(
 async fn exec_save_file(
     cached: &mut Option<zbus::Connection>,
     params: FileDialogParams,
-) -> Result<String, WaylandError> {
+) -> Result<String, RuntimeError> {
     let conn = ensure_session_conn(cached).await?;
     let filters = parse_file_filters(&params.filters_spec);
     let mut req = SaveFileRequest::default()
@@ -548,7 +548,7 @@ async fn exec_open_uri(
     cached: &mut Option<zbus::Connection>,
     target: ParsedOpenUri,
     activation_token: Option<String>,
-) -> Result<(), WaylandError> {
+) -> Result<(), RuntimeError> {
     let token = activation_token
         .filter(|t| !t.is_empty())
         .map(ActivationToken::from);
@@ -560,7 +560,7 @@ async fn exec_open_uri(
                     tokio::task::spawn_blocking(move || open_local_path_nonblocking(&path))
                         .await
                         .map_err(|err| {
-                            WaylandError::Backend(format!("open task panicked: {err}"))
+                            RuntimeError::Backend(format!("open task panicked: {err}"))
                         })??;
                 if is_dir {
                     OpenDirectoryRequest::default()
@@ -601,14 +601,14 @@ async fn exec_open_uri(
     };
     match tokio::time::timeout(PORTAL_ACTION_TIMEOUT, task).await {
         Ok(res) => res,
-        Err(_) => Err(WaylandError::Backend("portal open_uri timed out".into())),
+        Err(_) => Err(RuntimeError::Backend("portal open_uri timed out".into())),
     }
 }
 
 async fn exec_show_notification(
     cached: &mut Option<zbus::Connection>,
     params: NotificationParams,
-) -> Result<(), WaylandError> {
+) -> Result<(), RuntimeError> {
     let task = async {
         let conn = ensure_session_conn(cached).await?;
         let proxy = NotificationProxy::with_connection(conn).await.map_err(|err| {
@@ -629,7 +629,7 @@ async fn exec_show_notification(
     };
     match tokio::time::timeout(PORTAL_ACTION_TIMEOUT, task).await {
         Ok(res) => res,
-        Err(_) => Err(WaylandError::Backend(
+        Err(_) => Err(RuntimeError::Backend(
             "portal show_notification timed out".into(),
         )),
     }
@@ -638,7 +638,7 @@ async fn exec_show_notification(
 async fn exec_remove_notification(
     cached: &mut Option<zbus::Connection>,
     id: String,
-) -> Result<(), WaylandError> {
+) -> Result<(), RuntimeError> {
     let task = async {
         let conn = ensure_session_conn(cached).await?;
         let proxy = NotificationProxy::with_connection(conn).await.map_err(|err| {
@@ -652,7 +652,7 @@ async fn exec_remove_notification(
     };
     match tokio::time::timeout(PORTAL_ACTION_TIMEOUT, task).await {
         Ok(res) => res,
-        Err(_) => Err(WaylandError::Backend(
+        Err(_) => Err(RuntimeError::Backend(
             "portal remove_notification timed out".into(),
         )),
     }
@@ -683,11 +683,11 @@ mod tests {
     fn portal_validation_rejects_empty_args_and_fifo_without_blocking() {
         assert!(matches!(
             validate_and_parse_open_uri("  "),
-            Err(WaylandError::InvalidArg(_))
+            Err(RuntimeError::InvalidArg(_))
         ));
         assert!(matches!(
             validate_and_parse_open_uri("not a valid uri :::"),
-            Err(WaylandError::InvalidArg(_))
+            Err(RuntimeError::InvalidArg(_))
         ));
         assert!(matches!(
             validate_and_parse_open_uri("https://example.com/test"),
@@ -712,7 +712,7 @@ mod tests {
         let res = open_local_path_nonblocking(&fifo_path);
         let _ = std::fs::remove_file(&fifo_path);
         assert!(started.elapsed() < Duration::from_millis(500));
-        assert!(matches!(res, Err(WaylandError::InvalidArg(_))));
+        assert!(matches!(res, Err(RuntimeError::InvalidArg(_))));
     }
 
     #[test]
@@ -727,11 +727,11 @@ mod tests {
                 title: "Hi".into(),
                 body: String::new(),
             }),
-            Err(WaylandError::InvalidArg(_))
+            Err(RuntimeError::InvalidArg(_))
         ));
         assert!(matches!(
             worker.remove_notification(""),
-            Err(WaylandError::InvalidArg(_))
+            Err(RuntimeError::InvalidArg(_))
         ));
         let started = Instant::now();
         worker.shutdown();

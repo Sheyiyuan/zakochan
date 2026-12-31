@@ -141,6 +141,11 @@ if echo "$LDD_OUT" | grep -iE '(libgtk|gtk-layer-shell|libglib|libgobject|libgio
     exit 1
 fi
 
+if echo "$LDD_OUT" | grep -iE '(libX11|libxcb|libXext|libXrandr|libXcursor|libXfixes|libXrender|libXi)'; then
+    echo "ERROR: Forbidden X11 C library dependency detected in ${VARIANT} build (must use pure-Rust x11rb RustConnection)!" >&2
+    exit 1
+fi
+
 if [[ "$VARIANT" == "shm" ]]; then
     if echo "$LDD_OUT" | grep -iE '(libvulkan|libEGL|libGLES|libGL\.|libGLX|libGLdispatch|libOpenGL|libdrm|libwayland-egl|mesa|libgbm)'; then
         echo "ERROR: Forbidden GPU/Vulkan/EGL/GL/DRM/Mesa dependency detected in shm-only build!" >&2

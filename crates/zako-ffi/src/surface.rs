@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 
 use zako_core::{CursorShape, Rect, ime::CaretRect};
-use zako_wayland::{PixelFormat, TextInputParams};
+use zako_desktop::{PixelFormat, TextInputParams};
 
 use crate::abi::*;
 use crate::{
@@ -275,12 +275,19 @@ pub unsafe extern "C" fn zako_surface_native_handles(
     window_id: u64,
     out_handles: *mut ZakoNativeHandles,
 ) -> ZakoStatus {
-    unsafe {
-        with_runtime_mut(app, |rt| {
-            if let Err(code) = check_out_ptr(out_handles) {
-                return code;
-            }
-            match rt.surface_native_handles(window_id) {
+    ffi_catch_status(|| {
+        let zeroed = ZakoNativeHandles {
+            backend_kind: 0,
+            _pad: 0,
+            display: std::ptr::null_mut(),
+            surface: std::ptr::null_mut(),
+            reserved: std::ptr::null_mut(),
+        };
+        if let Err(code) = unsafe { write_aligned_out(out_handles, zeroed) } {
+            return code;
+        }
+        unsafe {
+            with_runtime_mut(app, |rt| match rt.surface_native_handles(window_id) {
                 Ok(h) => match write_aligned_out(
                     out_handles,
                     ZakoNativeHandles {
@@ -295,9 +302,9 @@ pub unsafe extern "C" fn zako_surface_native_handles(
                     Err(code) => code,
                 },
                 Err(err) => map_wayland_err(err),
-            }
-        })
-    }
+            })
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

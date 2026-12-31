@@ -1,6 +1,6 @@
 //! Synchronous main-thread callback draining with zero held `RefCell` borrows.
 
-use zako_wayland::{AppEvent, PendingEvent, SurfaceEventData, TrayEvent, WindowEvent};
+use zako_desktop::{AppEvent, PendingEvent, SurfaceEventData, TrayEvent, WindowEvent};
 
 use crate::abi::*;
 use crate::{CallbackDepthGuard, ZakoApp};

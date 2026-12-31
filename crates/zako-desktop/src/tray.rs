@@ -32,7 +32,7 @@ use ksni::{Icon, MenuItem, Status, ToolTip, Tray, TrayMethods};
 use serde::Deserialize;
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
-use crate::{PixelFormat, TrayCreateParams, TrayEvent, WaylandError};
+use crate::{PixelFormat, TrayCreateParams, TrayEvent, RuntimeError};
 
 const TRAY_SPAWN_TIMEOUT: Duration = Duration::from_millis(1500);
 const TRAY_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(300);
@@ -70,13 +70,13 @@ const fn default_true() -> bool {
 
 /// Parse a `menu_json` string into a tree of [`TrayMenuNode`] items.
 /// Empty or whitespace-only input produces an empty menu.
-pub fn parse_menu_json(json: &str) -> Result<Vec<TrayMenuNode>, WaylandError> {
+pub fn parse_menu_json(json: &str) -> Result<Vec<TrayMenuNode>, RuntimeError> {
     let trimmed = json.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
     serde_json::from_str::<Vec<TrayMenuNode>>(trimmed)
-        .map_err(|err| WaylandError::InvalidArg(format!("invalid tray menu_json: {err}")))
+        .map_err(|err| RuntimeError::InvalidArg(format!("invalid tray menu_json: {err}")))
 }
 
 /// Envelope pushed from a tray worker thread to the `calloop` main loop.
@@ -304,7 +304,7 @@ impl TrayHandle {
         tray_id: u64,
         params: TrayCreateParams,
         tx: calloop::channel::Sender<TrayChannelMsg>,
-    ) -> Result<Self, WaylandError> {
+    ) -> Result<Self, RuntimeError> {
         let menu_nodes = match params.menu_json.as_deref() {
             Some(json) => parse_menu_json(json)?,
             None => Vec::new(),
@@ -424,7 +424,7 @@ impl TrayHandle {
                     let _ = tokio::time::timeout(TRAY_SHUTDOWN_TIMEOUT, handle.shutdown()).await;
                 });
             })
-            .map_err(|err| WaylandError::Backend(format!("tray thread spawn failed: {err}")))?;
+            .map_err(|err| RuntimeError::Backend(format!("tray thread spawn failed: {err}")))?;
 
         match init_rx.recv_timeout(TRAY_SPAWN_TIMEOUT) {
             Ok(Ok(())) => Ok(Self {
@@ -435,21 +435,21 @@ impl TrayHandle {
             Ok(Err(err)) => {
                 let _ = shutdown_tx.send(());
                 let _ = thread.join();
-                Err(WaylandError::Backend(format!(
+                Err(RuntimeError::Backend(format!(
                     "SNI tray registration failed: {err}"
                 )))
             }
             Err(std_mpsc::RecvTimeoutError::Timeout) => {
                 let _ = shutdown_tx.send(());
                 let _ = thread.join();
-                Err(WaylandError::Backend(
+                Err(RuntimeError::Backend(
                     "SNI tray registration timed out".into(),
                 ))
             }
             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = shutdown_tx.send(());
                 let _ = thread.join();
-                Err(WaylandError::Backend(
+                Err(RuntimeError::Backend(
                     "SNI tray thread exited during initialization".into(),
                 ))
             }
@@ -472,7 +472,7 @@ impl TrayHandle {
         let _ = self.cmd_tx.send(TrayCommand::SetActivatable(activatable));
     }
 
-    pub fn set_menu_json(&self, menu_json: &str) -> Result<(), WaylandError> {
+    pub fn set_menu_json(&self, menu_json: &str) -> Result<(), RuntimeError> {
         let nodes = parse_menu_json(menu_json)?;
         let _ = self.cmd_tx.send(TrayCommand::SetMenu(nodes));
         Ok(())
@@ -484,23 +484,23 @@ impl TrayHandle {
         width: u32,
         height: u32,
         format: PixelFormat,
-    ) -> Result<(), WaylandError> {
+    ) -> Result<(), RuntimeError> {
         let icons = match pixels {
             None => Vec::new(),
             Some(bytes) => {
                 if width == 0 || height == 0 {
-                    return Err(WaylandError::InvalidArg("zero icon dimensions".into()));
+                    return Err(RuntimeError::InvalidArg("zero icon dimensions".into()));
                 }
                 let width_i32 = i32::try_from(width)
-                    .map_err(|_| WaylandError::InvalidArg("icon width exceeds i32".into()))?;
+                    .map_err(|_| RuntimeError::InvalidArg("icon width exceeds i32".into()))?;
                 let height_i32 = i32::try_from(height)
-                    .map_err(|_| WaylandError::InvalidArg("icon height exceeds i32".into()))?;
+                    .map_err(|_| RuntimeError::InvalidArg("icon height exceeds i32".into()))?;
                 let expected = (width as usize)
                     .checked_mul(height as usize)
                     .and_then(|n| n.checked_mul(4))
-                    .ok_or_else(|| WaylandError::InvalidArg("icon dimensions overflow".into()))?;
+                    .ok_or_else(|| RuntimeError::InvalidArg("icon dimensions overflow".into()))?;
                 if bytes.len() < expected {
-                    return Err(WaylandError::InvalidArg("icon buffer too short".into()));
+                    return Err(RuntimeError::InvalidArg("icon buffer too short".into()));
                 }
                 let src = &bytes[..expected];
                 let data = match format {
@@ -511,7 +511,7 @@ impl TrayHandle {
                         zako_present::pixel::straight_rgba_to_sni_argb32_be(src)
                     }
                     PixelFormat::PremulBgra8 => {
-                        return Err(WaylandError::InvalidArg(
+                        return Err(RuntimeError::InvalidArg(
                             "tray icon requires RGBA8 pixel format".into(),
                         ));
                     }

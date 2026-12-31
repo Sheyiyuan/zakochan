@@ -1,0 +1,19 @@
+[package]
+name = "zako-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "zakochan"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["shm"]
+shm = ["zako-present/shm"]
+wgpu = ["zako-present/wgpu"]
+egl = ["zako-present/egl"]
+
+[dependencies]
+zako-core.workspace = true
+zako-present.workspace = true

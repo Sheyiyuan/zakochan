@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/zako-core", "crates/zako-present", "crates/zako-ffi"]
+members = ["crates/zako-core", "crates/zako-present", "crates/zako-wayland", "crates/zako-ffi"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,3 +10,4 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 zako-core = { path = "crates/zako-core" }
 zako-present = { path = "crates/zako-present", default-features = false }
+zako-wayland = { path = "crates/zako-wayland" }

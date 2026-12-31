@@ -77,6 +77,7 @@ pub struct DisplayInfo {
     pub bounds: Rect,
     pub work_area: Rect,
     pub scale_factor: f64,
+    pub refresh_hz: f64,
     pub rotation: i32,
     pub internal: bool,
     pub primary: bool,

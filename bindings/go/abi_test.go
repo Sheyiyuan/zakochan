@@ -1,6 +1,7 @@
 package zakochan
 
 import (
+	"bytes"
 	"testing"
 	"unsafe"
 )
@@ -56,9 +57,15 @@ func TestABIStructSizesLP64(t *testing.T) {
 		{"DisplayInfo.Primary", unsafe.Offsetof(DisplayInfo{}.Primary), 77},
 		{"LayerConfig.Margins", unsafe.Offsetof(LayerConfig{}.Margins), 40},
 		{"LayerConfig.Keyboard", unsafe.Offsetof(LayerConfig{}.Keyboard), 56},
+		{"FlyoutConfig.ParentWindowID", unsafe.Offsetof(FlyoutConfig{}.ParentWindowID), 8},
+		{"FlyoutConfig.Popover", unsafe.Offsetof(FlyoutConfig{}.Popover), 47},
 		{"WindowConfig.Layer", unsafe.Offsetof(WindowConfig{}.Layer), 48},
 		{"WindowConfig.Opacity", unsafe.Offsetof(WindowConfig{}.Opacity), 64},
 		{"WindowConfig.HasBackgroundColor", unsafe.Offsetof(WindowConfig{}.HasBackgroundColor), 108},
+		{"NativeHandles.Display", unsafe.Offsetof(NativeHandles{}.Display), 8},
+		{"TextInputConfig.SurroundingText", unsafe.Offsetof(TextInputConfig{}.SurroundingText), 40},
+		{"TextInputConfig.AutocorrectKind", unsafe.Offsetof(TextInputConfig{}.AutocorrectKind), 67},
+		{"TrayConfig.MenuJSON", unsafe.Offsetof(TrayConfig{}.MenuJSON), 56},
 		{"SurfaceEvent.TimeSeconds", unsafe.Offsetof(SurfaceEvent{}.TimeSeconds), 56},
 		{"SurfaceEvent.Text", unsafe.Offsetof(SurfaceEvent{}.Text), 64},
 		{"SurfaceEvent.CaretBeginByte", unsafe.Offsetof(SurfaceEvent{}.CaretBeginByte), 88},
@@ -66,6 +73,7 @@ func TestABIStructSizesLP64(t *testing.T) {
 		{"SurfaceEvent.Key", unsafe.Offsetof(SurfaceEvent{}.Key), 100},
 		{"SurfaceEvent.ScrollPhase", unsafe.Offsetof(SurfaceEvent{}.ScrollPhase), 109},
 		{"AppCallbacks.OnTrayEvent", unsafe.Offsetof(AppCallbacks{}.OnTrayEvent), 40},
+		{"AppConfig.AppID", unsafe.Offsetof(AppConfig{}.AppID), 24},
 	}
 	for _, tc := range offsets {
 		if tc.got != tc.want {
@@ -82,5 +90,152 @@ func TestStrRoundTrip(t *testing.T) {
 	}
 	if empty := StrFromString("").String(); empty != "" {
 		t.Fatalf("empty Str = %q, want empty", empty)
+	}
+}
+
+func TestBytesAndOwnedBytesRoundTrip(t *testing.T) {
+	src := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a}
+	b := BytesFromSlice(src)
+	if b.Ptr == nil || int(b.Len) != len(src) {
+		t.Fatalf("BytesFromSlice = %+v, want non-nil len %d", b, len(src))
+	}
+	if empty := BytesFromSlice(nil); empty.Ptr != nil || empty.Len != 0 {
+		t.Fatalf("empty BytesFromSlice = %+v, want zero", empty)
+	}
+
+	buf := append([]byte(nil), src...)
+	owned := OwnedBytes{
+		Ptr: unsafe.SliceData(buf),
+		Len: uintptr(len(buf)),
+		Cap: uintptr(cap(buf)),
+	}
+	copied := owned.CopyBytes()
+	if !bytes.Equal(copied, src) {
+		t.Fatalf("OwnedBytes.CopyBytes() = %x, want %x", copied, src)
+	}
+	// Mutating backing buffer must not affect the Go copy.
+	buf[0] = 0x00
+	if copied[0] != 0x89 {
+		t.Fatalf("OwnedBytes.CopyBytes() aliased backing buffer")
+	}
+
+	txtBuf := []byte("clipboard utf-8 文本")
+	ownedTxt := OwnedBytes{
+		Ptr: unsafe.SliceData(txtBuf),
+		Len: uintptr(len(txtBuf)),
+		Cap: uintptr(cap(txtBuf)),
+	}
+	gotTxt := ownedTxt.String()
+	txtBuf[0] = 'X'
+	if gotTxt != "clipboard utf-8 文本" {
+		t.Fatalf("OwnedBytes.String() = %q, want original UTF-8", gotTxt)
+	}
+	if (OwnedBytes{}).CopyBytes() != nil || (OwnedBytes{}).String() != "" {
+		t.Fatalf("zero OwnedBytes should return nil/empty")
+	}
+}
+
+func TestABIConstantsAlignment(t *testing.T) {
+	if ABIVersion != 0 {
+		t.Fatalf("ABIVersion = %d, want 0", ABIVersion)
+	}
+	if AppFlagBackground != 1<<0 {
+		t.Errorf("AppFlagBackground = %d, want 1", AppFlagBackground)
+	}
+	if AppEventFlagDark != 1<<0 {
+		t.Errorf("AppEventFlagDark = %d, want 1", AppEventFlagDark)
+	}
+	if NativeWayland != 1 {
+		t.Errorf("NativeWayland = %d, want 1", NativeWayland)
+	}
+
+	// FlyoutSide & FlyoutAlign
+	if SideBottom != 0 || SideTop != 1 || SideRight != 2 || SideLeft != 3 {
+		t.Errorf("unexpected FlyoutSide constants")
+	}
+	if AlignStart != 0 || AlignCenter != 1 || AlignEnd != 2 {
+		t.Errorf("unexpected FlyoutAlign constants")
+	}
+
+	// ResizeEdge (xdg_toplevel_resize_edge)
+	resizeChecks := map[string][2]uint32{
+		"None":        {ResizeNone, 0},
+		"Top":         {ResizeTop, 1},
+		"Bottom":      {ResizeBottom, 2},
+		"Left":        {ResizeLeft, 4},
+		"TopLeft":     {ResizeTopLeft, 5},
+		"BottomLeft":  {ResizeBottomLeft, 6},
+		"Right":       {ResizeRight, 8},
+		"TopRight":    {ResizeTopRight, 9},
+		"BottomRight": {ResizeBottomRight, 10},
+	}
+	for name, pair := range resizeChecks {
+		if pair[0] != pair[1] {
+			t.Errorf("Resize%s = %d, want %d", name, pair[0], pair[1])
+		}
+	}
+
+	// TextInputFlags
+	if TextInputActive != 1<<0 || TextInputNoInputMethod != 1<<1 ||
+		TextInputMultiline != 1<<2 || TextInputSecure != 1<<3 {
+		t.Errorf("unexpected TextInputFlags constants")
+	}
+
+	// MouseButton, PointerKind, ScrollPhase
+	if ButtonPrimary != 0 || ButtonSecondary != 1 || ButtonMiddle != 2 {
+		t.Errorf("unexpected MouseButton constants")
+	}
+	if PointerMouse != 0 || PointerPen != 1 || PointerTouch != 2 {
+		t.Errorf("unexpected PointerKind constants")
+	}
+	if ScrollPhaseNone != 0 || ScrollPhaseBegan != 1 || ScrollPhaseMoved != 2 ||
+		ScrollPhaseEnded != 3 || ScrollPhaseCanceled != 4 {
+		t.Errorf("unexpected ScrollPhase constants")
+	}
+
+	// CursorShape 0..30
+	cursors := []uint8{
+		CursorDefault, CursorPointer, CursorText, CursorMove,
+		CursorResizeEW, CursorResizeNS, CursorResizeNWSE, CursorResizeNESW,
+		CursorNotAllowed, CursorCrosshair, CursorGrab, CursorGrabbing,
+		CursorResizeN, CursorResizeE, CursorResizeS, CursorResizeW,
+		CursorResizeColumn, CursorResizeRow, CursorVerticalText, CursorCopy,
+		CursorAlias, CursorContextMenu, CursorNone, CursorProgress,
+		CursorWait, CursorHelp, CursorCell, CursorZoomIn,
+		CursorZoomOut, CursorAllScroll, CursorNoDrop,
+	}
+	if len(cursors) != 31 {
+		t.Fatalf("cursor count = %d, want 31", len(cursors))
+	}
+	for i, c := range cursors {
+		if int(c) != i {
+			t.Errorf("cursor[%d] = %d, want %d", i, c, i)
+		}
+	}
+
+	// Key 0..77
+	keyChecks := []struct {
+		name string
+		got  uint16
+		want uint16
+	}{
+		{"Unknown", KeyUnknown, 0},
+		{"Enter", KeyEnter, 1},
+		{"Down", KeyDown, 15},
+		{"F1", KeyF1, 16},
+		{"F12", KeyF12, 27},
+		{"Minus", KeyMinus, 28},
+		{"ContextMenu", KeyContextMenu, 39},
+		{"0", Key0, 40},
+		{"9", Key9, 49},
+		{"A", KeyA, 50},
+		{"Z", KeyZ, 75},
+		{"Back", KeyBack, 76},
+		{"Forward", KeyForward, 77},
+	}
+	for _, tc := range keyChecks {
+		if tc.got != tc.want {
+			t.Errorf("Key%s = %d, want %d", tc.name, tc.got, tc.want)
+		}
 	}
 }

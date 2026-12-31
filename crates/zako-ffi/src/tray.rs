@@ -1,7 +1,12 @@
 //! Tray (StatusNotifierItem / ksni) and Clipboard FFI symbols.
 
+use zako_wayland::{PixelFormat, TrayCreateParams};
+
 use crate::abi::*;
-use crate::{ZakoApp, check_main_thread, read_sized_struct};
+use crate::{
+    ZakoApp, check_main_thread, check_out_ptr, ffi_catch_status, map_wayland_err, read_aligned_ptr,
+    read_sized_struct, read_zako_str, with_runtime, with_runtime_mut, write_aligned_out,
+};
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_tray_create(
@@ -9,127 +14,207 @@ pub unsafe extern "C" fn zako_tray_create(
     config: *const ZakoTrayConfig,
     out_tray_id: *mut u64,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            if let Err(code) = check_out_ptr(out_tray_id) {
+                return code;
+            }
+            let cfg = match read_sized_struct(config) {
+                Ok(c) => c,
+                Err(code) => return code,
+            };
+            let id = match read_zako_str(cfg.id) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            let tooltip = match read_zako_str(cfg.tooltip) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            let title = match read_zako_str(cfg.title) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            let menu_json = match read_zako_str(cfg.menu_json) {
+                Ok(s) if s.is_empty() => None,
+                Ok(s) => Some(s),
+                Err(code) => return code,
+            };
+            let params = TrayCreateParams {
+                id,
+                tooltip,
+                title,
+                menu_json,
+                visible: (cfg.flags & ZAKO_TRAY_VISIBLE) != 0,
+                activatable: (cfg.flags & ZAKO_TRAY_ACTIVATABLE) != 0,
+            };
+            match rt.create_tray(params) {
+                Ok(tray_id) => match write_aligned_out(out_tray_id, tray_id) {
+                    Ok(()) => ZAKO_OK,
+                    Err(code) => code,
+                },
+                Err(err) => map_wayland_err(err),
+            }
+        })
     }
-    if out_tray_id.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    if let Err(code) = unsafe { read_sized_struct(config) } {
-        return code;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zako_tray_destroy(app: *mut ZakoApp, _tray_id: u64) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+pub unsafe extern "C" fn zako_tray_destroy(app: *mut ZakoApp, tray_id: u64) -> ZakoStatus {
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            rt.destroy_tray(tray_id)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_tray_set_tooltip(
     app: *mut ZakoApp,
-    _tray_id: u64,
+    tray_id: u64,
     tooltip: *const ZakoStr,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            let raw = match read_aligned_ptr(tooltip) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
+            let s = match read_zako_str(raw) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            rt.set_tray_tooltip(tray_id, s)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    if tooltip.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_tray_set_title(
     app: *mut ZakoApp,
-    _tray_id: u64,
+    tray_id: u64,
     title: *const ZakoStr,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            let raw = match read_aligned_ptr(title) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
+            let s = match read_zako_str(raw) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            rt.set_tray_title(tray_id, s)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    if title.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_tray_set_visible(
     app: *mut ZakoApp,
-    _tray_id: u64,
-    _visible: u8,
+    tray_id: u64,
+    visible: u8,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            rt.set_tray_visible(tray_id, visible != 0)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_tray_set_activatable(
     app: *mut ZakoApp,
-    _tray_id: u64,
-    _activatable: u8,
+    tray_id: u64,
+    activatable: u8,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            rt.set_tray_activatable(tray_id, activatable != 0)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_tray_set_menu_json(
     app: *mut ZakoApp,
-    _tray_id: u64,
+    tray_id: u64,
     menu_json: *const ZakoStr,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            let raw = match read_aligned_ptr(menu_json) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
+            let s = match read_zako_str(raw) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            rt.set_tray_menu_json(tray_id, &s)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    if menu_json.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_tray_set_icon_rgba(
     app: *mut ZakoApp,
-    _tray_id: u64,
+    tray_id: u64,
     pixels: *const u8,
     pixels_len: usize,
     width: u32,
     height: u32,
     pixel_format: u32,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            if pixels.is_null() && pixels_len == 0 && width == 0 && height == 0 {
+                return rt
+                    .set_tray_icon_rgba(tray_id, None, 0, 0, PixelFormat::PremulRgba8)
+                    .map(|()| ZAKO_OK)
+                    .unwrap_or_else(map_wayland_err);
+            }
+            if pixels.is_null()
+                || width == 0
+                || height == 0
+                || i32::try_from(width).is_err()
+                || i32::try_from(height).is_err()
+            {
+                return ZAKO_ERR_INVALID_ARG;
+            }
+            let Some(required) = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+            else {
+                return ZAKO_ERR_INVALID_ARG;
+            };
+            if pixels_len < required || pixels_len > isize::MAX as usize {
+                return ZAKO_ERR_INVALID_ARG;
+            }
+            let fmt = match pixel_format {
+                ZAKO_PIXEL_PREMUL_RGBA8 => PixelFormat::PremulRgba8,
+                ZAKO_PIXEL_STRAIGHT_RGBA8 => PixelFormat::StraightRgba8,
+                _ => return ZAKO_ERR_INVALID_ARG,
+            };
+            let slice = std::slice::from_raw_parts(pixels, pixels_len);
+            rt.set_tray_icon_rgba(tray_id, Some(slice), width, height, fmt)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    if pixels.is_null() && pixels_len == 0 && width == 0 && height == 0 {
-        return ZAKO_ERR_NOT_IMPLEMENTED;
-    }
-    if pixels.is_null() || width == 0 || height == 0 {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    let Some(required) = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(4))
-    else {
-        return ZAKO_ERR_INVALID_ARG;
-    };
-    if pixels_len < required || pixels_len > isize::MAX as usize {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    if pixel_format != ZAKO_PIXEL_PREMUL_RGBA8 && pixel_format != ZAKO_PIXEL_STRAIGHT_RGBA8 {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
@@ -137,13 +222,19 @@ pub unsafe extern "C" fn zako_clipboard_write_text(
     app: *mut ZakoApp,
     text: *const ZakoStr,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
-    }
-    if text.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { check_main_thread(app) } {
+            return code;
+        }
+        let raw = match unsafe { read_aligned_ptr(text) } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        if let Err(code) = unsafe { read_zako_str(raw) } {
+            return code;
+        }
+        ZAKO_ERR_NOT_IMPLEMENTED
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -151,13 +242,19 @@ pub unsafe extern "C" fn zako_clipboard_write_png(
     app: *mut ZakoApp,
     png: *const ZakoBytes,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
-    }
-    if png.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { check_main_thread(app) } {
+            return code;
+        }
+        let raw = match unsafe { read_aligned_ptr(png) } {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        if raw.len > 0 && (raw.ptr.is_null() || raw.len > isize::MAX as usize) {
+            return ZAKO_ERR_INVALID_ARG;
+        }
+        ZAKO_ERR_NOT_IMPLEMENTED
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -165,13 +262,15 @@ pub unsafe extern "C" fn zako_clipboard_read_text(
     app: *const ZakoApp,
     out_utf8: *mut ZakoOwnedBytes,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
-    }
-    if out_utf8.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { check_main_thread(app) } {
+            return code;
+        }
+        if let Err(code) = check_out_ptr(out_utf8) {
+            return code;
+        }
+        ZAKO_ERR_NOT_IMPLEMENTED
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -179,19 +278,23 @@ pub unsafe extern "C" fn zako_clipboard_read_png(
     app: *const ZakoApp,
     out_png: *mut ZakoOwnedBytes,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
-    }
-    if out_png.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { check_main_thread(app) } {
+            return code;
+        }
+        if let Err(code) = check_out_ptr(out_png) {
+            return code;
+        }
+        ZAKO_ERR_NOT_IMPLEMENTED
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_clipboard_clear(app: *mut ZakoApp) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { check_main_thread(app) } {
+            return code;
+        }
+        ZAKO_ERR_NOT_IMPLEMENTED
+    })
 }

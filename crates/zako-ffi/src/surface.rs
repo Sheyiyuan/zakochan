@@ -1,56 +1,131 @@
 //! Surface and DamageSurface FFI symbols.
 
-use zako_core::CursorShape;
+use zako_core::{CursorShape, Rect};
+use zako_wayland::PixelFormat;
 
 use crate::abi::*;
-use crate::{ZakoApp, check_main_thread, read_sized_struct};
+use crate::{
+    ZakoApp, check_main_thread, check_out_ptr, ffi_catch_status, map_wayland_err,
+    read_sized_struct, read_zako_str, with_runtime, with_runtime_mut, write_aligned_out,
+};
+
+fn parse_cursor_shape(raw: u8) -> Option<CursorShape> {
+    Some(match raw {
+        ZAKO_CURSOR_DEFAULT => CursorShape::Default,
+        ZAKO_CURSOR_POINTER => CursorShape::Pointer,
+        ZAKO_CURSOR_TEXT => CursorShape::Text,
+        ZAKO_CURSOR_MOVE => CursorShape::Move,
+        ZAKO_CURSOR_RESIZE_EW => CursorShape::ResizeEW,
+        ZAKO_CURSOR_RESIZE_NS => CursorShape::ResizeNS,
+        ZAKO_CURSOR_RESIZE_NWSE => CursorShape::ResizeNWSE,
+        ZAKO_CURSOR_RESIZE_NESW => CursorShape::ResizeNESW,
+        ZAKO_CURSOR_NOT_ALLOWED => CursorShape::NotAllowed,
+        ZAKO_CURSOR_CROSSHAIR => CursorShape::Crosshair,
+        ZAKO_CURSOR_GRAB => CursorShape::Grab,
+        ZAKO_CURSOR_GRABBING => CursorShape::Grabbing,
+        ZAKO_CURSOR_RESIZE_N => CursorShape::ResizeN,
+        ZAKO_CURSOR_RESIZE_E => CursorShape::ResizeE,
+        ZAKO_CURSOR_RESIZE_S => CursorShape::ResizeS,
+        ZAKO_CURSOR_RESIZE_W => CursorShape::ResizeW,
+        ZAKO_CURSOR_RESIZE_COLUMN => CursorShape::ResizeColumn,
+        ZAKO_CURSOR_RESIZE_ROW => CursorShape::ResizeRow,
+        ZAKO_CURSOR_VERTICAL_TEXT => CursorShape::VerticalText,
+        ZAKO_CURSOR_COPY => CursorShape::Copy,
+        ZAKO_CURSOR_ALIAS => CursorShape::Alias,
+        ZAKO_CURSOR_CONTEXT_MENU => CursorShape::ContextMenu,
+        ZAKO_CURSOR_NONE => CursorShape::None,
+        ZAKO_CURSOR_PROGRESS => CursorShape::Progress,
+        ZAKO_CURSOR_WAIT => CursorShape::Wait,
+        ZAKO_CURSOR_HELP => CursorShape::Help,
+        ZAKO_CURSOR_CELL => CursorShape::Cell,
+        ZAKO_CURSOR_ZOOM_IN => CursorShape::ZoomIn,
+        ZAKO_CURSOR_ZOOM_OUT => CursorShape::ZoomOut,
+        ZAKO_CURSOR_ALL_SCROLL => CursorShape::AllScroll,
+        ZAKO_CURSOR_NO_DROP => CursorShape::NoDrop,
+        _ => return None,
+    })
+}
+
+fn parse_pixel_format(raw: u32) -> Option<PixelFormat> {
+    match raw {
+        ZAKO_PIXEL_PREMUL_BGRA8 => Some(PixelFormat::PremulBgra8),
+        ZAKO_PIXEL_PREMUL_RGBA8 => Some(PixelFormat::PremulRgba8),
+        ZAKO_PIXEL_STRAIGHT_RGBA8 => Some(PixelFormat::StraightRgba8),
+        _ => None,
+    }
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_surface_metrics(
     app: *const ZakoApp,
-    _window_id: u64,
+    window_id: u64,
     out_metrics: *mut ZakoSurfaceMetrics,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            if let Err(code) = check_out_ptr(out_metrics) {
+                return code;
+            }
+            match rt.surface_metrics(window_id) {
+                Ok(m) => match write_aligned_out(
+                    out_metrics,
+                    ZakoSurfaceMetrics {
+                        logical_width: m.logical_width,
+                        logical_height: m.logical_height,
+                        scale: m.scale,
+                        refresh_hz: m.refresh_hz,
+                    },
+                ) {
+                    Ok(()) => ZAKO_OK,
+                    Err(code) => code,
+                },
+                Err(err) => map_wayland_err(err),
+            }
+        })
     }
-    if out_metrics.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_surface_request_frame(
     app: *mut ZakoApp,
-    _window_id: u64,
+    window_id: u64,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            rt.surface_request_frame(window_id)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_surface_is_occluded(
     app: *const ZakoApp,
-    _window_id: u64,
+    window_id: u64,
     out_occluded: *mut u8,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            if let Err(code) = check_out_ptr(out_occluded) {
+                return code;
+            }
+            match rt.surface_is_occluded(window_id) {
+                Ok(v) => match write_aligned_out(out_occluded, u8::from(v)) {
+                    Ok(()) => ZAKO_OK,
+                    Err(code) => code,
+                },
+                Err(err) => map_wayland_err(err),
+            }
+        })
     }
-    if out_occluded.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn zako_surface_present_damage(
     app: *mut ZakoApp,
-    _window_id: u64,
+    window_id: u64,
     pixels: *const u8,
     pixels_len: usize,
     stride: u32,
@@ -60,50 +135,80 @@ pub unsafe extern "C" fn zako_surface_present_damage(
     damage: *const ZakoRect,
     damage_count: usize,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            let Some(min_row_bytes) = (width as usize).checked_mul(4) else {
+                return ZAKO_ERR_INVALID_ARG;
+            };
+            if pixels.is_null()
+                || width == 0
+                || height == 0
+                || i32::try_from(width).is_err()
+                || i32::try_from(height).is_err()
+                || i32::try_from(min_row_bytes).is_err()
+                || (stride as usize) < min_row_bytes
+            {
+                return ZAKO_ERR_INVALID_ARG;
+            }
+            let Some(required_bytes) = (stride as usize).checked_mul(height as usize) else {
+                return ZAKO_ERR_INVALID_ARG;
+            };
+            if pixels_len < required_bytes || pixels_len > isize::MAX as usize {
+                return ZAKO_ERR_INVALID_ARG;
+            }
+            let Some(fmt) = parse_pixel_format(pixel_format) else {
+                return ZAKO_ERR_INVALID_ARG;
+            };
+            // Per zakochan.h, `damage == NULL || damage_count == 0` requests full-surface damage.
+            let damage_rects: Vec<Rect> = if !damage.is_null() && damage_count > 0 {
+                if !damage.is_aligned()
+                    || damage_count
+                        .checked_mul(std::mem::size_of::<ZakoRect>())
+                        .is_none_or(|bytes| bytes > isize::MAX as usize)
+                {
+                    return ZAKO_ERR_INVALID_ARG;
+                }
+                std::slice::from_raw_parts(damage, damage_count)
+                    .iter()
+                    .copied()
+                    .map(Rect::from)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            let pixel_slice = std::slice::from_raw_parts(pixels, pixels_len);
+            rt.surface_present_damage(
+                window_id,
+                pixel_slice,
+                stride,
+                width,
+                height,
+                fmt,
+                &damage_rects,
+            )
+            .map(|()| ZAKO_OK)
+            .unwrap_or_else(map_wayland_err)
+        })
     }
-    let Some(min_row_bytes) = (width as usize).checked_mul(4) else {
-        return ZAKO_ERR_INVALID_ARG;
-    };
-    if pixels.is_null() || width == 0 || height == 0 || (stride as usize) < min_row_bytes {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    let Some(required_bytes) = (stride as usize).checked_mul(height as usize) else {
-        return ZAKO_ERR_INVALID_ARG;
-    };
-    if pixels_len < required_bytes || pixels_len > isize::MAX as usize {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    if pixel_format > ZAKO_PIXEL_STRAIGHT_RGBA8 {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    // Per zakochan.h, `damage == NULL || damage_count == 0` requests full-surface damage.
-    if !damage.is_null()
-        && damage_count > 0
-        && (!(damage as usize).is_multiple_of(std::mem::align_of::<ZakoRect>())
-            || damage_count
-                .checked_mul(std::mem::size_of::<ZakoRect>())
-                .is_none_or(|bytes| bytes > isize::MAX as usize))
-    {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_surface_set_cursor(
     app: *mut ZakoApp,
-    _window_id: u64,
+    window_id: u64,
     cursor_shape: u8,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            let Some(shape) = parse_cursor_shape(cursor_shape) else {
+                return ZAKO_ERR_INVALID_ARG;
+            };
+            rt.surface_set_cursor(window_id, shape)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
     }
-    if cursor_shape > CursorShape::NoDrop as u8 {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }
 
 #[unsafe(no_mangle)]
@@ -112,34 +217,62 @@ pub unsafe extern "C" fn zako_surface_set_text_input(
     _window_id: u64,
     config: *const ZakoTextInputConfig,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
-    }
-    let cfg = match unsafe { read_sized_struct(config) } {
-        Ok(c) => c,
-        Err(code) => return code,
-    };
-    if cfg.cursor_byte < 0
-        || cfg.anchor_byte < 0
-        || (cfg.cursor_byte as usize) > cfg.surrounding_text.len
-        || (cfg.anchor_byte as usize) > cfg.surrounding_text.len
-    {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { check_main_thread(app) } {
+            return code;
+        }
+        let cfg = match unsafe { read_sized_struct(config) } {
+            Ok(c) => c,
+            Err(code) => return code,
+        };
+        if !cfg.caret.x.is_finite()
+            || !cfg.caret.y.is_finite()
+            || !cfg.caret.width.is_finite()
+            || !cfg.caret.height.is_finite()
+        {
+            return ZAKO_ERR_INVALID_ARG;
+        }
+        if let Err(code) = unsafe { read_zako_str(cfg.surrounding_text) } {
+            return code;
+        }
+        if cfg.cursor_byte < 0
+            || cfg.anchor_byte < 0
+            || (cfg.cursor_byte as usize) > cfg.surrounding_text.len
+            || (cfg.anchor_byte as usize) > cfg.surrounding_text.len
+        {
+            return ZAKO_ERR_INVALID_ARG;
+        }
+        ZAKO_ERR_NOT_IMPLEMENTED
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_surface_native_handles(
     app: *const ZakoApp,
-    _window_id: u64,
+    window_id: u64,
     out_handles: *mut ZakoNativeHandles,
 ) -> ZakoStatus {
-    if let Err(code) = unsafe { check_main_thread(app) } {
-        return code;
+    unsafe {
+        with_runtime(app, |rt| {
+            if let Err(code) = check_out_ptr(out_handles) {
+                return code;
+            }
+            match rt.surface_native_handles(window_id) {
+                Ok(h) => match write_aligned_out(
+                    out_handles,
+                    ZakoNativeHandles {
+                        backend_kind: ZAKO_NATIVE_WAYLAND,
+                        _pad: 0,
+                        display: h.display,
+                        surface: h.surface,
+                        reserved: std::ptr::null_mut(),
+                    },
+                ) {
+                    Ok(()) => ZAKO_OK,
+                    Err(code) => code,
+                },
+                Err(err) => map_wayland_err(err),
+            }
+        })
     }
-    if out_handles.is_null() {
-        return ZAKO_ERR_INVALID_ARG;
-    }
-    ZAKO_ERR_NOT_IMPLEMENTED
 }

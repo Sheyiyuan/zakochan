@@ -22,12 +22,238 @@ pub const ZAKO_ERR_BACKEND: ZakoStatus = -6;
 pub const ZAKO_ERR_ABI_MISMATCH: ZakoStatus = -7;
 pub const ZAKO_ERR_ALREADY_RUNNING: ZakoStatus = -8;
 
+/* ZakoPixelFormat */
 pub const ZAKO_PIXEL_PREMUL_BGRA8: u32 = 0;
 pub const ZAKO_PIXEL_PREMUL_RGBA8: u32 = 1;
 pub const ZAKO_PIXEL_STRAIGHT_RGBA8: u32 = 2;
 
+/* ZakoLayer */
+pub const ZAKO_LAYER_BACKGROUND: u32 = 0;
+pub const ZAKO_LAYER_BOTTOM: u32 = 1;
+pub const ZAKO_LAYER_TOP: u32 = 2;
+pub const ZAKO_LAYER_OVERLAY: u32 = 3;
+
+/* ZakoLayerAnchor */
+pub const ZAKO_ANCHOR_TOP: u32 = 1 << 0;
+pub const ZAKO_ANCHOR_BOTTOM: u32 = 1 << 1;
+pub const ZAKO_ANCHOR_LEFT: u32 = 1 << 2;
+pub const ZAKO_ANCHOR_RIGHT: u32 = 1 << 3;
+
+/* ZakoKeyboardInteractivity */
+pub const ZAKO_KEYBOARD_NONE: u32 = 0;
+pub const ZAKO_KEYBOARD_EXCLUSIVE: u32 = 1;
+pub const ZAKO_KEYBOARD_ON_DEMAND: u32 = 2;
+
+/* ZakoFlyoutSide */
+pub const ZAKO_SIDE_BOTTOM: u32 = 0;
+pub const ZAKO_SIDE_TOP: u32 = 1;
+pub const ZAKO_SIDE_RIGHT: u32 = 2;
+pub const ZAKO_SIDE_LEFT: u32 = 3;
+
+/* ZakoFlyoutAlign */
+pub const ZAKO_ALIGN_START: u32 = 0;
+pub const ZAKO_ALIGN_CENTER: u32 = 1;
+pub const ZAKO_ALIGN_END: u32 = 2;
+
+/* ZakoResizeEdge */
+pub const ZAKO_RESIZE_NONE: u32 = 0;
+pub const ZAKO_RESIZE_TOP: u32 = 1;
+pub const ZAKO_RESIZE_BOTTOM: u32 = 2;
+pub const ZAKO_RESIZE_LEFT: u32 = 4;
+pub const ZAKO_RESIZE_TOP_LEFT: u32 = 5;
+pub const ZAKO_RESIZE_BOTTOM_LEFT: u32 = 6;
+pub const ZAKO_RESIZE_RIGHT: u32 = 8;
+pub const ZAKO_RESIZE_TOP_RIGHT: u32 = 9;
+pub const ZAKO_RESIZE_BOTTOM_RIGHT: u32 = 10;
+
+/* ZakoAppFlags */
+pub const ZAKO_APP_BACKGROUND: u32 = 1 << 0;
+
+/* ZakoWindowFlags */
+pub const ZAKO_WIN_RESIZABLE: u32 = 1 << 0;
+pub const ZAKO_WIN_FOCUSABLE: u32 = 1 << 1;
+pub const ZAKO_WIN_FRAMELESS: u32 = 1 << 2;
+pub const ZAKO_WIN_TRANSPARENT: u32 = 1 << 3;
+pub const ZAKO_WIN_ALWAYS_ON_TOP: u32 = 1 << 4;
+pub const ZAKO_WIN_SKIP_TASKBAR: u32 = 1 << 5;
+pub const ZAKO_WIN_CENTER: u32 = 1 << 6;
+pub const ZAKO_WIN_FULLSCREEN: u32 = 1 << 7;
+pub const ZAKO_WIN_MAXIMIZED: u32 = 1 << 8;
+pub const ZAKO_WIN_MOVABLE: u32 = 1 << 9;
+pub const ZAKO_WIN_MINIMIZABLE: u32 = 1 << 10;
+pub const ZAKO_WIN_MAXIMIZABLE: u32 = 1 << 11;
+pub const ZAKO_WIN_CLOSABLE: u32 = 1 << 12;
+pub const ZAKO_WIN_HAS_SHADOW: u32 = 1 << 13;
+pub const ZAKO_WIN_MODAL: u32 = 1 << 14;
+pub const ZAKO_WIN_VISIBLE_ON_ALL_WORKSPACES: u32 = 1 << 15;
 pub const ZAKO_WIN_HAS_OPACITY: u32 = 1 << 16;
 
+/* ZakoTrayFlags */
+pub const ZAKO_TRAY_VISIBLE: u32 = 1 << 0;
+pub const ZAKO_TRAY_ACTIVATABLE: u32 = 1 << 1;
+
+/* ZakoTextInputFlags */
+pub const ZAKO_TEXT_INPUT_ACTIVE: u32 = 1 << 0;
+pub const ZAKO_TEXT_INPUT_NO_INPUT_METHOD: u32 = 1 << 1;
+pub const ZAKO_TEXT_INPUT_MULTILINE: u32 = 1 << 2;
+pub const ZAKO_TEXT_INPUT_SECURE: u32 = 1 << 3;
+
+/* ZakoModifiers */
+pub const ZAKO_MOD_SHIFT: u8 = 1 << 0;
+pub const ZAKO_MOD_CTRL: u8 = 1 << 1;
+pub const ZAKO_MOD_ALT: u8 = 1 << 2;
+pub const ZAKO_MOD_SUPER: u8 = 1 << 3;
+
+/* ZakoMouseButton */
+pub const ZAKO_BUTTON_PRIMARY: u8 = 0;
+pub const ZAKO_BUTTON_SECONDARY: u8 = 1;
+pub const ZAKO_BUTTON_MIDDLE: u8 = 2;
+
+/* ZakoPointerKind */
+pub const ZAKO_POINTER_MOUSE: u8 = 0;
+pub const ZAKO_POINTER_PEN: u8 = 1;
+pub const ZAKO_POINTER_TOUCH: u8 = 2;
+
+/* ZakoScrollPhase */
+pub const ZAKO_SCROLL_PHASE_NONE: u8 = 0;
+pub const ZAKO_SCROLL_PHASE_BEGAN: u8 = 1;
+pub const ZAKO_SCROLL_PHASE_MOVED: u8 = 2;
+pub const ZAKO_SCROLL_PHASE_ENDED: u8 = 3;
+pub const ZAKO_SCROLL_PHASE_CANCELED: u8 = 4;
+
+/* ZakoCursorShape */
+pub const ZAKO_CURSOR_DEFAULT: u8 = 0;
+pub const ZAKO_CURSOR_POINTER: u8 = 1;
+pub const ZAKO_CURSOR_TEXT: u8 = 2;
+pub const ZAKO_CURSOR_MOVE: u8 = 3;
+pub const ZAKO_CURSOR_RESIZE_EW: u8 = 4;
+pub const ZAKO_CURSOR_RESIZE_NS: u8 = 5;
+pub const ZAKO_CURSOR_RESIZE_NWSE: u8 = 6;
+pub const ZAKO_CURSOR_RESIZE_NESW: u8 = 7;
+pub const ZAKO_CURSOR_NOT_ALLOWED: u8 = 8;
+pub const ZAKO_CURSOR_CROSSHAIR: u8 = 9;
+pub const ZAKO_CURSOR_GRAB: u8 = 10;
+pub const ZAKO_CURSOR_GRABBING: u8 = 11;
+pub const ZAKO_CURSOR_RESIZE_N: u8 = 12;
+pub const ZAKO_CURSOR_RESIZE_E: u8 = 13;
+pub const ZAKO_CURSOR_RESIZE_S: u8 = 14;
+pub const ZAKO_CURSOR_RESIZE_W: u8 = 15;
+pub const ZAKO_CURSOR_RESIZE_COLUMN: u8 = 16;
+pub const ZAKO_CURSOR_RESIZE_ROW: u8 = 17;
+pub const ZAKO_CURSOR_VERTICAL_TEXT: u8 = 18;
+pub const ZAKO_CURSOR_COPY: u8 = 19;
+pub const ZAKO_CURSOR_ALIAS: u8 = 20;
+pub const ZAKO_CURSOR_CONTEXT_MENU: u8 = 21;
+pub const ZAKO_CURSOR_NONE: u8 = 22;
+pub const ZAKO_CURSOR_PROGRESS: u8 = 23;
+pub const ZAKO_CURSOR_WAIT: u8 = 24;
+pub const ZAKO_CURSOR_HELP: u8 = 25;
+pub const ZAKO_CURSOR_CELL: u8 = 26;
+pub const ZAKO_CURSOR_ZOOM_IN: u8 = 27;
+pub const ZAKO_CURSOR_ZOOM_OUT: u8 = 28;
+pub const ZAKO_CURSOR_ALL_SCROLL: u8 = 29;
+pub const ZAKO_CURSOR_NO_DROP: u8 = 30;
+
+/* ZakoKey (matches zakochan.h and mygo/internal/platform.Key, 0..77) */
+pub const ZAKO_KEY_UNKNOWN: u16 = 0;
+pub const ZAKO_KEY_ENTER: u16 = 1;
+pub const ZAKO_KEY_ESCAPE: u16 = 2;
+pub const ZAKO_KEY_BACKSPACE: u16 = 3;
+pub const ZAKO_KEY_TAB: u16 = 4;
+pub const ZAKO_KEY_SPACE: u16 = 5;
+pub const ZAKO_KEY_DELETE: u16 = 6;
+pub const ZAKO_KEY_INSERT: u16 = 7;
+pub const ZAKO_KEY_HOME: u16 = 8;
+pub const ZAKO_KEY_END: u16 = 9;
+pub const ZAKO_KEY_PAGE_UP: u16 = 10;
+pub const ZAKO_KEY_PAGE_DOWN: u16 = 11;
+pub const ZAKO_KEY_LEFT: u16 = 12;
+pub const ZAKO_KEY_RIGHT: u16 = 13;
+pub const ZAKO_KEY_UP: u16 = 14;
+pub const ZAKO_KEY_DOWN: u16 = 15;
+pub const ZAKO_KEY_F1: u16 = 16;
+pub const ZAKO_KEY_F12: u16 = 27;
+pub const ZAKO_KEY_MINUS: u16 = 28;
+pub const ZAKO_KEY_EQUAL: u16 = 29;
+pub const ZAKO_KEY_COMMA: u16 = 30;
+pub const ZAKO_KEY_PERIOD: u16 = 31;
+pub const ZAKO_KEY_SLASH: u16 = 32;
+pub const ZAKO_KEY_SEMICOLON: u16 = 33;
+pub const ZAKO_KEY_QUOTE: u16 = 34;
+pub const ZAKO_KEY_BRACKET_LEFT: u16 = 35;
+pub const ZAKO_KEY_BRACKET_RIGHT: u16 = 36;
+pub const ZAKO_KEY_BACKSLASH: u16 = 37;
+pub const ZAKO_KEY_BACKQUOTE: u16 = 38;
+pub const ZAKO_KEY_CONTEXT_MENU: u16 = 39;
+pub const ZAKO_KEY_0: u16 = 40;
+pub const ZAKO_KEY_9: u16 = 49;
+pub const ZAKO_KEY_A: u16 = 50;
+pub const ZAKO_KEY_Z: u16 = 75;
+pub const ZAKO_KEY_BACK: u16 = 76;
+pub const ZAKO_KEY_FORWARD: u16 = 77;
+
+/* ZakoAppEventKind */
+pub const ZAKO_APP_EVENT_READY: u32 = 1;
+pub const ZAKO_APP_EVENT_DISPATCH: u32 = 2;
+pub const ZAKO_APP_EVENT_QUIT_REQUESTED: u32 = 3;
+pub const ZAKO_APP_EVENT_TERMINATING: u32 = 4;
+pub const ZAKO_APP_EVENT_THEME_CHANGED: u32 = 5;
+pub const ZAKO_APP_EVENT_DISPLAYS_CHANGED: u32 = 6;
+pub const ZAKO_APP_EVENT_FLAG_DARK: u32 = 1 << 0;
+
+/* ZakoWindowEventKind */
+pub const ZAKO_WIN_EVENT_SHOULD_CLOSE: u32 = 1;
+pub const ZAKO_WIN_EVENT_CLOSED: u32 = 2;
+pub const ZAKO_WIN_EVENT_FOCUSED: u32 = 3;
+pub const ZAKO_WIN_EVENT_BLURRED: u32 = 4;
+pub const ZAKO_WIN_EVENT_RESIZED: u32 = 5;
+pub const ZAKO_WIN_EVENT_MOVED: u32 = 6;
+pub const ZAKO_WIN_EVENT_MINIMIZED: u32 = 7;
+pub const ZAKO_WIN_EVENT_RESTORED: u32 = 8;
+pub const ZAKO_WIN_EVENT_MAXIMIZED: u32 = 9;
+pub const ZAKO_WIN_EVENT_UNMAXIMIZED: u32 = 10;
+pub const ZAKO_WIN_EVENT_ENTERED_FULLSCREEN: u32 = 11;
+pub const ZAKO_WIN_EVENT_LEFT_FULLSCREEN: u32 = 12;
+
+/* ZakoSurfaceEventKind */
+pub const ZAKO_SURF_EVENT_FRAME: u32 = 0;
+pub const ZAKO_SURF_EVENT_RESIZE: u32 = 1;
+pub const ZAKO_SURF_EVENT_POINTER_MOVE: u32 = 2;
+pub const ZAKO_SURF_EVENT_POINTER_DOWN: u32 = 3;
+pub const ZAKO_SURF_EVENT_POINTER_UP: u32 = 4;
+pub const ZAKO_SURF_EVENT_POINTER_CANCEL: u32 = 5;
+pub const ZAKO_SURF_EVENT_POINTER_LEAVE: u32 = 6;
+pub const ZAKO_SURF_EVENT_POINTER_SCROLL: u32 = 7;
+pub const ZAKO_SURF_EVENT_POINTER_ZOOM: u32 = 8;
+pub const ZAKO_SURF_EVENT_KEY_PRESSED: u32 = 9;
+pub const ZAKO_SURF_EVENT_KEY_RELEASED: u32 = 10;
+pub const ZAKO_SURF_EVENT_MODIFIERS_CHANGED: u32 = 11;
+pub const ZAKO_SURF_EVENT_RAW_KEY_PRESSED: u32 = 12;
+pub const ZAKO_SURF_EVENT_RAW_KEY_RELEASED: u32 = 13;
+pub const ZAKO_SURF_EVENT_TEXT_INPUT: u32 = 14;
+pub const ZAKO_SURF_EVENT_TEXT_COMPOSITION: u32 = 15;
+pub const ZAKO_SURF_EVENT_FOCUS: u32 = 16;
+pub const ZAKO_SURF_EVENT_BLUR: u32 = 17;
+pub const ZAKO_SURF_EVENT_SHOWN: u32 = 25;
+pub const ZAKO_SURF_EVENT_HIDDEN: u32 = 26;
+pub const ZAKO_SURF_EVENT_RENEW: u32 = 30;
+
+/* ZakoSurfaceEventFlags */
+pub const ZAKO_SURF_FLAG_REPEAT: u32 = 1 << 0;
+pub const ZAKO_SURF_FLAG_PRECISE: u32 = 1 << 1;
+pub const ZAKO_SURF_FLAG_MOMENTUM: u32 = 1 << 2;
+pub const ZAKO_SURF_FLAG_HAS_REPLACE: u32 = 1 << 3;
+pub const ZAKO_SURF_FLAG_HAS_CARET: u32 = 1 << 4;
+pub const ZAKO_SURF_FLAG_CANCELED: u32 = 1 << 5;
+
+/* ZakoTrayEventKind */
+pub const ZAKO_TRAY_EVENT_CLICKED: u32 = 1;
+pub const ZAKO_TRAY_EVENT_RIGHT_CLICKED: u32 = 2;
+pub const ZAKO_TRAY_EVENT_MENU_WILL_OPEN: u32 = 3;
+pub const ZAKO_TRAY_EVENT_MENU_ITEM_CLICKED: u32 = 4;
+pub const ZAKO_TRAY_EVENT_APPEARANCE_CHANGED: u32 = 5;
+
+/* Callback return bitmask */
 pub const ZAKO_EVENT_IGNORED: u8 = 0;
 pub const ZAKO_EVENT_CONSUMED: u8 = 1 << 0;
 pub const ZAKO_EVENT_HANDLED: u8 = 1 << 1;
@@ -39,6 +265,19 @@ pub const ZAKO_NATIVE_WAYLAND: u32 = 1;
 pub struct ZakoStr {
     pub ptr: *const u8,
     pub len: usize,
+}
+
+impl ZakoStr {
+    pub fn from_utf8_str(s: &str) -> Self {
+        if s.is_empty() {
+            Self::default()
+        } else {
+            Self {
+                ptr: s.as_ptr(),
+                len: s.len(),
+            }
+        }
+    }
 }
 
 #[repr(C)]
@@ -191,7 +430,7 @@ impl ZakoDisplayList {
             items.push(ZakoDisplayInfo {
                 id: d.id,
                 scale_factor: d.scale_factor,
-                refresh_hz: 0.0,
+                refresh_hz: d.refresh_hz,
                 label,
                 bounds: d.bounds.into(),
                 work_area: d.work_area.into(),
@@ -351,6 +590,36 @@ pub struct ZakoSurfaceEvent {
     pub pointer_kind: u8,
     pub scroll_phase: u8,
     pub _pad: [u8; 2],
+}
+
+impl Default for ZakoSurfaceEvent {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            flags: 0,
+            x: 0.0,
+            y: 0.0,
+            dx: 0.0,
+            dy: 0.0,
+            scale: 0.0,
+            refresh_hz: 0.0,
+            time_seconds: 0.0,
+            text: ZakoStr::default(),
+            replace_start: 0,
+            replace_end: 0,
+            caret_begin_byte: -1,
+            caret_end_byte: -1,
+            clicks: 0,
+            key: 0,
+            physical_key: 0,
+            key_code: 0,
+            mods: 0,
+            button: 0,
+            pointer_kind: 0,
+            scroll_phase: 0,
+            _pad: [0; 2],
+        }
+    }
 }
 
 #[repr(C)]

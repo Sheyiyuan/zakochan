@@ -42,6 +42,86 @@ pub fn rgba_straight_to_shm_argb8888(src: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// Validate and clip `rect` against `(width, height)`, strides, and buffer
+/// lengths, returning `(y0, y1, byte_x0, row_bytes)` when at least one pixel
+/// falls inside the clipped region.
+#[allow(clippy::too_many_arguments)]
+fn clip_blit_rect(
+    src_len: usize,
+    src_stride: usize,
+    dst_len: usize,
+    dst_stride: usize,
+    width: u32,
+    height: u32,
+    rect: Rect,
+) -> Option<(usize, usize, usize, usize)> {
+    if width == 0 || height == 0 || rect.is_empty() {
+        return None;
+    }
+
+    let x0 = rect.x.max(0) as u64;
+    let y0 = rect.y.max(0) as u64;
+    let x1 = (i64::from(rect.x) + i64::from(rect.width)).clamp(0, i64::from(width)) as u64;
+    let y1 = (i64::from(rect.y) + i64::from(rect.height)).clamp(0, i64::from(height)) as u64;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+
+    let row_bytes = usize::try_from(x1 - x0).ok()?.checked_mul(4)?;
+    let byte_x0 = usize::try_from(x0).ok()?.checked_mul(4)?;
+    let min_row = byte_x0.checked_add(row_bytes)?;
+    if src_stride < min_row || dst_stride < min_row {
+        return None;
+    }
+
+    let last_row = usize::try_from(y1 - 1).ok()?;
+    let required_src = last_row.checked_mul(src_stride)?.checked_add(min_row)?;
+    let required_dst = last_row.checked_mul(dst_stride)?.checked_add(min_row)?;
+    if src_len < required_src || dst_len < required_dst {
+        return None;
+    }
+
+    Some((y0 as usize, y1 as usize, byte_x0, row_bytes))
+}
+
+/// Blit a damaged rectangle of premultiplied BGRA8 pixels (`[B, G, R, A]` LE)
+/// into a tightly or strided `wl_shm::Format::Argb8888` destination buffer with
+/// zero channel swizzling (row-wise `copy_from_slice`).
+///
+/// `rect` is in physical pixels relative to `(width, height)`. Coordinates are
+/// clipped to `(width, height)`. Returns `true` if at least one pixel was
+/// copied, or `false` if the clipped region is empty or strides are too small.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_premul_bgra_to_shm_argb8888_rect(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    width: u32,
+    height: u32,
+    rect: Rect,
+) -> bool {
+    let Some((y0, y1, byte_x0, row_bytes)) = clip_blit_rect(
+        src.len(),
+        src_stride,
+        dst.len(),
+        dst_stride,
+        width,
+        height,
+        rect,
+    ) else {
+        return false;
+    };
+
+    for y in y0..y1 {
+        let src_start = y * src_stride + byte_x0;
+        let dst_start = y * dst_stride + byte_x0;
+        dst[dst_start..dst_start + row_bytes]
+            .copy_from_slice(&src[src_start..src_start + row_bytes]);
+    }
+    true
+}
+
 /// Blit a damaged rectangle of premultiplied RGBA8 pixels into a tightly or
 /// strided `wl_shm::Format::Argb8888` destination buffer.
 ///
@@ -58,54 +138,58 @@ pub fn blit_rgba_premul_to_shm_argb8888_rect(
     height: u32,
     rect: Rect,
 ) -> bool {
-    if width == 0 || height == 0 || rect.is_empty() {
+    let Some((y0, y1, byte_x0, row_bytes)) = clip_blit_rect(
+        src.len(),
+        src_stride,
+        dst.len(),
+        dst_stride,
+        width,
+        height,
+        rect,
+    ) else {
         return false;
-    }
+    };
 
-    let x0 = rect.x.max(0) as u64;
-    let y0 = rect.y.max(0) as u64;
-    let x1 = (i64::from(rect.x) + i64::from(rect.width)).clamp(0, i64::from(width)) as u64;
-    let y1 = (i64::from(rect.y) + i64::from(rect.height)).clamp(0, i64::from(height)) as u64;
-    if x1 <= x0 || y1 <= y0 {
-        return false;
-    }
-
-    let Some(row_bytes) = usize::try_from(x1 - x0).ok().and_then(|w| w.checked_mul(4)) else {
-        return false;
-    };
-    let Some(byte_x0) = usize::try_from(x0).ok().and_then(|x| x.checked_mul(4)) else {
-        return false;
-    };
-    let Some(min_src_row) = byte_x0.checked_add(row_bytes) else {
-        return false;
-    };
-    if src_stride < min_src_row || dst_stride < min_src_row {
-        return false;
-    }
-
-    let Some(last_row) = usize::try_from(y1 - 1).ok() else {
-        return false;
-    };
-    let Some(required_src) = last_row
-        .checked_mul(src_stride)
-        .and_then(|n| n.checked_add(min_src_row))
-    else {
-        return false;
-    };
-    let Some(required_dst) = last_row
-        .checked_mul(dst_stride)
-        .and_then(|n| n.checked_add(min_src_row))
-    else {
-        return false;
-    };
-    if src.len() < required_src || dst.len() < required_dst {
-        return false;
-    }
-
-    for y in y0 as usize..y1 as usize {
+    for y in y0..y1 {
         let src_start = y * src_stride + byte_x0;
         let dst_start = y * dst_stride + byte_x0;
         rgba_premul_to_shm_argb8888(
+            &src[src_start..src_start + row_bytes],
+            &mut dst[dst_start..dst_start + row_bytes],
+        );
+    }
+    true
+}
+
+/// Blit a damaged rectangle of straight-alpha RGBA8 pixels into a tightly or
+/// strided `wl_shm::Format::Argb8888` destination buffer, premultiplying RGB
+/// by alpha and reordering to `[B, G, R, A]` LE.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_rgba_straight_to_shm_argb8888_rect(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    width: u32,
+    height: u32,
+    rect: Rect,
+) -> bool {
+    let Some((y0, y1, byte_x0, row_bytes)) = clip_blit_rect(
+        src.len(),
+        src_stride,
+        dst.len(),
+        dst_stride,
+        width,
+        height,
+        rect,
+    ) else {
+        return false;
+    };
+
+    for y in y0..y1 {
+        let src_start = y * src_stride + byte_x0;
+        let dst_start = y * dst_stride + byte_x0;
+        rgba_straight_to_shm_argb8888(
             &src[src_start..src_start + row_bytes],
             &mut dst[dst_start..dst_start + row_bytes],
         );
@@ -291,5 +375,129 @@ mod tests {
         let src = [10, 20, 30, 0, 10, 20, 30, 200, 99, 88];
         let out = straight_rgba_to_sni_argb32_be(&src);
         assert_eq!(out, vec![0, 0, 0, 0, 200, 10, 20, 30]);
+    }
+
+    #[test]
+    fn blit_premul_bgra_full_partial_custom_stride_and_clipping() {
+        // 3x2 image with custom src_stride = 16 (4-byte padding per row)
+        // and custom dst_stride = 20 (8-byte padding per row).
+        let src = [
+            // row 0: px(0,0), px(1,0), px(2,0), pad
+            1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 0xEE, 0xEE, 0xEE, 0xEE,
+            // row 1: px(0,1), px(1,1), px(2,1), pad
+            11, 12, 13, 128, 14, 15, 16, 128, 17, 18, 19, 128, 0xEE, 0xEE, 0xEE, 0xEE,
+        ];
+        let mut dst = [0x55u8; 40];
+
+        // Partial rect with negative origin and overshoot clips cleanly to [0..2, 0..1].
+        assert!(blit_premul_bgra_to_shm_argb8888_rect(
+            &src,
+            16,
+            &mut dst,
+            20,
+            3,
+            2,
+            Rect::new(-1, -2, 3, 3)
+        ));
+        assert_eq!(&dst[0..8], &[1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!(&dst[8..20], &[0x55; 12]);
+        assert_eq!(&dst[20..40], &[0x55; 20]);
+
+        // Full-frame blit copies all 3x2 pixels preserving padding bytes.
+        assert!(blit_premul_bgra_to_shm_argb8888_rect(
+            &src,
+            16,
+            &mut dst,
+            20,
+            3,
+            2,
+            Rect::new(0, 0, 3, 2)
+        ));
+        assert_eq!(&dst[0..12], &[1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
+        assert_eq!(&dst[12..20], &[0x55; 8]);
+        assert_eq!(
+            &dst[20..32],
+            &[11, 12, 13, 128, 14, 15, 16, 128, 17, 18, 19, 128]
+        );
+        assert_eq!(&dst[32..40], &[0x55; 8]);
+
+        // Undersized stride or buffer is safely rejected.
+        assert!(!blit_premul_bgra_to_shm_argb8888_rect(
+            &src,
+            8,
+            &mut dst,
+            20,
+            3,
+            2,
+            Rect::new(0, 0, 3, 2)
+        ));
+        assert!(!blit_premul_bgra_to_shm_argb8888_rect(
+            &src[..10],
+            16,
+            &mut dst,
+            20,
+            3,
+            2,
+            Rect::new(0, 0, 3, 2)
+        ));
+        assert!(!blit_premul_bgra_to_shm_argb8888_rect(
+            &src,
+            16,
+            &mut dst,
+            20,
+            3,
+            2,
+            Rect::new(0, 0, 0, 2)
+        ));
+    }
+
+    #[test]
+    fn blit_straight_rgba_premultiplies_and_clips_with_custom_stride() {
+        // 2x2 image, src_stride = 12 (4-byte pad), dst_stride = 8 (tight).
+        let src = [
+            // row 0
+            200, 100, 50, 128, 200, 100, 50, 0, 0, 0, 0, 0,
+            // row 1
+            10, 20, 30, 255, 255, 0, 128, 255, 0, 0, 0, 0,
+        ];
+        let mut dst = [0xCCu8; 16];
+
+        // Partial rect covering column 0 across both rows, extending past bottom edge.
+        assert!(blit_rgba_straight_to_shm_argb8888_rect(
+            &src,
+            12,
+            &mut dst,
+            8,
+            2,
+            2,
+            Rect::new(0, 0, 1, 10)
+        ));
+        assert_eq!(&dst[0..4], &[25, 50, 100, 128]);
+        assert_eq!(&dst[4..8], &[0xCC; 4]);
+        assert_eq!(&dst[8..12], &[30, 20, 10, 255]);
+        assert_eq!(&dst[12..16], &[0xCC; 4]);
+
+        // Transparent pixel at (1, 0) zeroes out cleanly.
+        assert!(blit_rgba_straight_to_shm_argb8888_rect(
+            &src,
+            12,
+            &mut dst,
+            8,
+            2,
+            2,
+            Rect::new(1, 0, 1, 1)
+        ));
+        assert_eq!(&dst[4..8], &[0, 0, 0, 0]);
+
+        // Completely out-of-bounds returns false.
+        assert!(!blit_rgba_straight_to_shm_argb8888_rect(
+            &src,
+            12,
+            &mut dst,
+            8,
+            2,
+            2,
+            Rect::new(-5, -5, 5, 5)
+        ));
     }
 }

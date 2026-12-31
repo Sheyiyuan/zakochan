@@ -52,10 +52,11 @@ func buildTextInputConfig(opts TextInputOptions) TextInputConfig {
 
 // SurfaceMetrics queries logical dimensions, scale factor, and refresh rate.
 func (w *Window) SurfaceMetrics() (SurfaceMetrics, error) {
-	ptr, err := w.appPtr("zako_surface_metrics")
+	ptr, release, err := w.acquireCall("zako_surface_metrics")
 	if err != nil {
 		return SurfaceMetrics{}, err
 	}
+	defer release()
 	var metrics SurfaceMetrics
 	r1, _, _ := ffiCall(w.app.lib.syms.surfaceMetrics, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&metrics)))
 	runtime.KeepAlive(&metrics)
@@ -67,20 +68,22 @@ func (w *Window) SurfaceMetrics() (SurfaceMetrics, error) {
 
 // RequestFrame schedules a SurfEventFrame callback on the next compositor refresh.
 func (w *Window) RequestFrame() error {
-	ptr, err := w.appPtr("zako_surface_request_frame")
+	ptr, release, err := w.acquireCall("zako_surface_request_frame")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.surfaceRequestFrame, ptr, uintptr(w.id))
 	return statusError("zako_surface_request_frame", Status(int32(r1)))
 }
 
 // IsOccluded reports whether the surface is completely occluded/hidden.
 func (w *Window) IsOccluded() (bool, error) {
-	ptr, err := w.appPtr("zako_surface_is_occluded")
+	ptr, release, err := w.acquireCall("zako_surface_is_occluded")
 	if err != nil {
 		return false, err
 	}
+	defer release()
 	var occluded uint8
 	r1, _, _ := ffiCall(w.app.lib.syms.surfaceIsOccluded, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&occluded)))
 	runtime.KeepAlive(&occluded)
@@ -94,10 +97,11 @@ func (w *Window) IsOccluded() (bool, error) {
 // Passing nil or empty damage presents the full surface.
 // PixelPremulBGRA8 matches wl_shm ARGB8888 with zero channel conversion.
 func (w *Window) PresentDamage(pixels []byte, stride, width, height, pixelFormat uint32, damage []Rect) error {
-	ptr, err := w.appPtr("zako_surface_present_damage")
+	ptr, release, err := w.acquireCall("zako_surface_present_damage")
 	if err != nil {
 		return err
 	}
+	defer release()
 	var pixelsPtr unsafe.Pointer
 	if len(pixels) > 0 {
 		pixelsPtr = unsafe.Pointer(unsafe.SliceData(pixels))
@@ -127,20 +131,22 @@ func (w *Window) PresentDamage(pixels []byte, stride, width, height, pixelFormat
 
 // SetCursor updates the pointer cursor shape (Cursor*).
 func (w *Window) SetCursor(cursorShape uint8) error {
-	ptr, err := w.appPtr("zako_surface_set_cursor")
+	ptr, release, err := w.acquireCall("zako_surface_set_cursor")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.surfaceSetCursor, ptr, uintptr(w.id), uintptr(cursorShape))
 	return statusError("zako_surface_set_cursor", Status(int32(r1)))
 }
 
 // SetTextInput updates IME / text input state for the surface.
 func (w *Window) SetTextInput(opts TextInputOptions) error {
-	ptr, err := w.appPtr("zako_surface_set_text_input")
+	ptr, release, err := w.acquireCall("zako_surface_set_text_input")
 	if err != nil {
 		return err
 	}
+	defer release()
 	cfg := buildTextInputConfig(opts)
 	r1, _, _ := ffiCall(w.app.lib.syms.surfaceSetTextInput, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&cfg)))
 	runtime.KeepAlive(opts.SurroundingText)
@@ -150,10 +156,11 @@ func (w *Window) SetTextInput(opts TextInputOptions) error {
 
 // NativeHandles returns raw native Wayland handles (wl_display*, wl_surface*).
 func (w *Window) NativeHandles() (NativeHandles, error) {
-	ptr, err := w.appPtr("zako_surface_native_handles")
+	ptr, release, err := w.acquireCall("zako_surface_native_handles")
 	if err != nil {
 		return NativeHandles{}, err
 	}
+	defer release()
 	var handles NativeHandles
 	r1, _, _ := ffiCall(w.app.lib.syms.surfaceNativeHandles, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&handles)))
 	runtime.KeepAlive(&handles)

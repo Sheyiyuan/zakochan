@@ -1,7 +1,9 @@
 //! Window and InputRegion FFI symbols.
 
 use zako_core::{InputRegion, KeyboardInteractivity, Layer, Rect, Size};
-use zako_wayland::{LayerCreateParams, ResizeEdge, WindowCreateParams};
+use zako_wayland::{
+    FlyoutAlign, FlyoutCreateParams, FlyoutSide, LayerCreateParams, ResizeEdge, WindowCreateParams,
+};
 
 use crate::abi::*;
 use crate::{
@@ -24,6 +26,25 @@ fn parse_keyboard(raw: u32) -> Result<KeyboardInteractivity, ZakoStatus> {
         ZAKO_KEYBOARD_NONE => Ok(KeyboardInteractivity::None),
         ZAKO_KEYBOARD_EXCLUSIVE => Ok(KeyboardInteractivity::Exclusive),
         ZAKO_KEYBOARD_ON_DEMAND => Ok(KeyboardInteractivity::OnDemand),
+        _ => Err(ZAKO_ERR_INVALID_ARG),
+    }
+}
+
+fn parse_flyout_side(raw: u8) -> Result<FlyoutSide, ZakoStatus> {
+    match u32::from(raw) {
+        ZAKO_SIDE_BOTTOM => Ok(FlyoutSide::Bottom),
+        ZAKO_SIDE_TOP => Ok(FlyoutSide::Top),
+        ZAKO_SIDE_RIGHT => Ok(FlyoutSide::Right),
+        ZAKO_SIDE_LEFT => Ok(FlyoutSide::Left),
+        _ => Err(ZAKO_ERR_INVALID_ARG),
+    }
+}
+
+fn parse_flyout_align(raw: u8) -> Result<FlyoutAlign, ZakoStatus> {
+    match u32::from(raw) {
+        ZAKO_ALIGN_START => Ok(FlyoutAlign::Start),
+        ZAKO_ALIGN_CENTER => Ok(FlyoutAlign::Center),
+        ZAKO_ALIGN_END => Ok(FlyoutAlign::End),
         _ => Err(ZAKO_ERR_INVALID_ARG),
     }
 }
@@ -54,12 +75,35 @@ pub unsafe extern "C" fn zako_window_create(
                 Ok(s) => s,
                 Err(code) => return code,
             };
-            if !cfg.flyout.is_null() {
-                if let Err(code) = read_sized_struct(cfg.flyout) {
-                    return code;
-                }
-                return ZAKO_ERR_NOT_IMPLEMENTED;
+            if !cfg.layer.is_null() && !cfg.flyout.is_null() {
+                return ZAKO_ERR_INVALID_ARG;
             }
+            let flyout = if cfg.flyout.is_null() {
+                None
+            } else {
+                let fc = match read_sized_struct(cfg.flyout) {
+                    Ok(c) => c,
+                    Err(code) => return code,
+                };
+                let side = match parse_flyout_side(fc.side) {
+                    Ok(s) => s,
+                    Err(code) => return code,
+                };
+                let align = match parse_flyout_align(fc.align) {
+                    Ok(a) => a,
+                    Err(code) => return code,
+                };
+                Some(FlyoutCreateParams {
+                    parent_window_id: (fc.parent_window_id != 0).then_some(fc.parent_window_id),
+                    tray_id: (fc.tray_id != 0).then_some(fc.tray_id),
+                    anchor: fc.anchor.into(),
+                    gap: fc.gap,
+                    side,
+                    align,
+                    focusable: fc.focusable != 0,
+                    popover: fc.popover != 0,
+                })
+            };
             let layer = if cfg.layer.is_null() {
                 None
             } else {
@@ -96,6 +140,7 @@ pub unsafe extern "C" fn zako_window_create(
                 app_id,
                 parent_window_id: (cfg.parent_window_id != 0).then_some(cfg.parent_window_id),
                 layer,
+                flyout,
                 bounds: cfg.bounds.into(),
                 min_size: Size {
                     width: cfg.min_size.width,

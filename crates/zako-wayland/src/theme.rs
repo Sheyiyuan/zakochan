@@ -1,17 +1,22 @@
 //! XDG Desktop Portal `org.freedesktop.portal.Settings` `color-scheme` probe
 //! and live change watcher, aligned with `zakochan.h` (`PreferDark => true`,
 //! `PreferLight | NoPreference => false`).
+//!
+//! All portal calls bind an explicit private `zbus::Connection` instead of
+//! `Settings::new()` so `ashpd`'s process-global `SESSION` `OnceLock` is never
+//! initialized or poisoned by a temporary runtime.
 
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ashpd::desktop::settings::{ColorScheme, Settings};
+use ashpd::zbus;
 use futures_util::StreamExt;
 use tokio::sync::oneshot;
 
 /// Bounded timeout for synchronous startup probing so `zako_app_create` never
 /// stalls when `xdg-desktop-portal` is absent or slow.
-const PORTAL_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
+pub const PORTAL_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Map an XDG Desktop Portal [`ColorScheme`] to `zakochan`'s `is_dark` boolean.
 ///
@@ -24,11 +29,14 @@ pub const fn map_color_scheme_is_dark(scheme: ColorScheme) -> bool {
 }
 
 /// Probe `org.freedesktop.appearance / color-scheme` with a bounded 150ms
-/// timeout, falling back to `false` (light/unknown) on timeout or error.
+/// timeout on an isolated `zbus::Connection`, falling back to `false` on
+/// timeout or error.
+#[allow(dead_code)]
 pub fn probe_initial_dark() -> bool {
     probe_portal_dark_bounded(PORTAL_PROBE_TIMEOUT)
 }
 
+#[allow(dead_code)]
 fn probe_portal_dark_bounded(timeout: Duration) -> bool {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -38,7 +46,8 @@ fn probe_portal_dark_bounded(timeout: Duration) -> bool {
     };
     rt.block_on(async move {
         let probe = async {
-            let settings = Settings::new().await?;
+            let conn = zbus::Connection::session().await?;
+            let settings = Settings::with_connection(conn).await?;
             settings.color_scheme().await
         };
         match tokio::time::timeout(timeout, probe).await {
@@ -103,10 +112,15 @@ async fn run_watcher(
     tx: calloop::channel::Sender<bool>,
     mut shutdown_rx: oneshot::Receiver<()>,
 ) -> ashpd::Result<()> {
+    let conn = tokio::select! {
+        biased;
+        _ = &mut shutdown_rx => return Ok(()),
+        res = zbus::Connection::session() => res?,
+    };
     let settings = tokio::select! {
         biased;
         _ = &mut shutdown_rx => return Ok(()),
-        res = Settings::new() => res?,
+        res = Settings::with_connection(conn) => res?,
     };
 
     let mut last_sent = None;

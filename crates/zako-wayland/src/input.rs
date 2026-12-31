@@ -1,174 +1,35 @@
-//! Wayland pointer, keyboard, cursor shape, and relative-pointer input handling.
+//! Wayland pointer, keyboard, touch, cursor shape, and relative-pointer input handling.
 
 use std::time::Instant;
 
 use smithay_client_toolkit::seat::{
-    keyboard::{KeyEvent as SctkKeyEvent, KeyboardHandler, Keysym, Modifiers as SctkModifiers, RawModifiers},
+    keyboard::{
+        KeyEvent as SctkKeyEvent, KeyboardHandler, Keysym, Modifiers as SctkModifiers, RawModifiers,
+    },
     pointer::{
         BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerEvent as SctkPointerEvent,
         PointerEventKind as SctkPointerEventKind, PointerHandler,
     },
+    touch::TouchHandler,
 };
 use wayland_client::{
     Connection, QueueHandle,
-    protocol::{wl_keyboard, wl_pointer, wl_surface},
+    protocol::{wl_keyboard, wl_pointer, wl_surface, wl_touch},
 };
-use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 use zako_core::{
-    CursorShape, Modifiers,
+    Modifiers,
     input::{
-        DEFAULT_SCROLL_STEP_DIPS, Key, MouseButton, PointerKind, ScrollPhase,
-        is_direct_text_allowed, is_within_double_click_window, scroll_delta_dips,
-        xkb_keysym_to_key,
+        DEFAULT_SCROLL_STEP_DIPS, MouseButton, PointerKind, ScrollPhase, is_direct_text_allowed,
+        is_within_double_click_window, scroll_delta_dips, xkb_keysym_to_key,
     },
 };
 
 use crate::{
-    PendingEvent, SurfaceEventData, WindowEvent,
-    state::{LastClickState, WaylandState},
+    PendingEvent, SurfaceEventData,
+    cursor::cursor_shape_to_wp,
+    keymap::{evdev_keycode_to_physical_and_hid, sctk_modifiers_to_zako},
+    state::{ActiveTouchState, LastClickState, WaylandState},
 };
-
-/// Convert SCTK modifier flags into `zako_core::Modifiers`.
-pub fn sctk_modifiers_to_zako(m: SctkModifiers) -> Modifiers {
-    let mut bits = 0u8;
-    if m.shift {
-        bits |= Modifiers::SHIFT.bits();
-    }
-    if m.ctrl {
-        bits |= Modifiers::CTRL.bits();
-    }
-    if m.alt {
-        bits |= Modifiers::ALT.bits();
-    }
-    if m.logo {
-        bits |= Modifiers::SUPER.bits();
-    }
-    Modifiers::from_bits(bits)
-}
-
-/// Map all 31 `zako_core::CursorShape` variants to `wp_cursor_shape_device_v1::Shape`.
-/// Returns `None` for [`CursorShape::None`] (caller hides the cursor via `wl_pointer.set_cursor`).
-pub fn cursor_shape_to_wp(shape: CursorShape) -> Option<Shape> {
-    Some(match shape {
-        CursorShape::Default => Shape::Default,
-        CursorShape::Pointer => Shape::Pointer,
-        CursorShape::Text => Shape::Text,
-        CursorShape::Move => Shape::Move,
-        CursorShape::ResizeEW => Shape::EwResize,
-        CursorShape::ResizeNS => Shape::NsResize,
-        CursorShape::ResizeNWSE => Shape::NwseResize,
-        CursorShape::ResizeNESW => Shape::NeswResize,
-        CursorShape::NotAllowed => Shape::NotAllowed,
-        CursorShape::Crosshair => Shape::Crosshair,
-        CursorShape::Grab => Shape::Grab,
-        CursorShape::Grabbing => Shape::Grabbing,
-        CursorShape::ResizeN => Shape::NResize,
-        CursorShape::ResizeE => Shape::EResize,
-        CursorShape::ResizeS => Shape::SResize,
-        CursorShape::ResizeW => Shape::WResize,
-        CursorShape::ResizeColumn => Shape::ColResize,
-        CursorShape::ResizeRow => Shape::RowResize,
-        CursorShape::VerticalText => Shape::VerticalText,
-        CursorShape::Copy => Shape::Copy,
-        CursorShape::Alias => Shape::Alias,
-        CursorShape::ContextMenu => Shape::ContextMenu,
-        CursorShape::None => return None,
-        CursorShape::Progress => Shape::Progress,
-        CursorShape::Wait => Shape::Wait,
-        CursorShape::Help => Shape::Help,
-        CursorShape::Cell => Shape::Cell,
-        CursorShape::ZoomIn => Shape::ZoomIn,
-        CursorShape::ZoomOut => Shape::ZoomOut,
-        CursorShape::AllScroll => Shape::AllScroll,
-        CursorShape::NoDrop => Shape::NoDrop,
-    })
-}
-
-/// Map a Linux evdev raw keycode (from `wl_keyboard`, already minus XKB's +8 offset
-/// in SCTK `KeyEvent::raw_code`) to `(physical_key, usb_hid_usage_id)`.
-pub fn evdev_keycode_to_physical_and_hid(raw_code: u32) -> (Key, u16) {
-    match raw_code {
-        1 => (Key::Escape, 0x29),
-        2 => (Key::Key1, 0x1E),
-        3 => (Key::Key2, 0x1F),
-        4 => (Key::Key3, 0x20),
-        5 => (Key::Key4, 0x21),
-        6 => (Key::Key5, 0x22),
-        7 => (Key::Key6, 0x23),
-        8 => (Key::Key7, 0x24),
-        9 => (Key::Key8, 0x25),
-        10 => (Key::Key9, 0x26),
-        11 => (Key::Key0, 0x27),
-        12 => (Key::Minus, 0x2D),
-        13 => (Key::Equal, 0x2E),
-        14 => (Key::Backspace, 0x2A),
-        15 => (Key::Tab, 0x2B),
-        16 => (Key::KeyQ, 0x14),
-        17 => (Key::KeyW, 0x1A),
-        18 => (Key::KeyE, 0x08),
-        19 => (Key::KeyR, 0x15),
-        20 => (Key::KeyT, 0x17),
-        21 => (Key::KeyY, 0x1C),
-        22 => (Key::KeyU, 0x18),
-        23 => (Key::KeyI, 0x0C),
-        24 => (Key::KeyO, 0x12),
-        25 => (Key::KeyP, 0x13),
-        26 => (Key::BracketLeft, 0x2F),
-        27 => (Key::BracketRight, 0x30),
-        28 => (Key::Enter, 0x28),
-        30 => (Key::KeyA, 0x04),
-        31 => (Key::KeyS, 0x16),
-        32 => (Key::KeyD, 0x07),
-        33 => (Key::KeyF, 0x09),
-        34 => (Key::KeyG, 0x0A),
-        35 => (Key::KeyH, 0x0B),
-        36 => (Key::KeyJ, 0x0D),
-        37 => (Key::KeyK, 0x0E),
-        38 => (Key::KeyL, 0x0F),
-        39 => (Key::Semicolon, 0x33),
-        40 => (Key::Quote, 0x34),
-        41 => (Key::Backquote, 0x35),
-        43 => (Key::Backslash, 0x31),
-        44 => (Key::KeyZ, 0x1D),
-        45 => (Key::KeyX, 0x1B),
-        46 => (Key::KeyC, 0x06),
-        47 => (Key::KeyV, 0x19),
-        48 => (Key::KeyB, 0x05),
-        49 => (Key::KeyN, 0x11),
-        50 => (Key::KeyM, 0x10),
-        51 => (Key::Comma, 0x36),
-        52 => (Key::Period, 0x37),
-        53 => (Key::Slash, 0x38),
-        57 => (Key::Space, 0x2C),
-        59 => (Key::F1, 0x3A),
-        60 => (Key::F2, 0x3B),
-        61 => (Key::F3, 0x3C),
-        62 => (Key::F4, 0x3D),
-        63 => (Key::F5, 0x3E),
-        64 => (Key::F6, 0x3F),
-        65 => (Key::F7, 0x40),
-        66 => (Key::F8, 0x41),
-        67 => (Key::F9, 0x42),
-        68 => (Key::F10, 0x43),
-        87 => (Key::F11, 0x44),
-        88 => (Key::F12, 0x45),
-        96 => (Key::Enter, 0x58),
-        102 => (Key::Home, 0x4A),
-        103 => (Key::Up, 0x52),
-        104 => (Key::PageUp, 0x4B),
-        105 => (Key::Left, 0x50),
-        106 => (Key::Right, 0x4F),
-        107 => (Key::End, 0x4D),
-        108 => (Key::Down, 0x51),
-        109 => (Key::PageDown, 0x4E),
-        110 => (Key::Insert, 0x49),
-        111 => (Key::Delete, 0x4C),
-        127 => (Key::ContextMenu, 0x65),
-        158 => (Key::Back, 0x00),
-        159 => (Key::Forward, 0x00),
-        _ => (Key::Unknown, 0),
-    }
-}
 
 fn map_mouse_button(button: u32) -> Option<MouseButton> {
     match button {
@@ -189,7 +50,11 @@ impl WaylandState {
         let Some(serial) = self.pointer_enter_serial else {
             return;
         };
-        let Some(shape) = self.windows.get(&window_id).map(|w| w.cursor_shape) else {
+        let Some((shape, integer_scale)) = self
+            .windows
+            .get(&window_id)
+            .map(|w| (w.cursor_shape, w.surface.integer_scale.max(1)))
+        else {
             return;
         };
         if !force && self.current_cursor_shape == Some((window_id, shape)) {
@@ -206,13 +71,27 @@ impl WaylandState {
                 if let Some(device) = &self.cursor_shape_device {
                     device.set_shape(serial, wp_shape);
                     self.current_cursor_shape = Some((window_id, shape));
+                } else if let Some(pointer) = &self.pointer {
+                    let applied = self.fallback_cursor.apply(
+                        &self.conn,
+                        &self.shm,
+                        &self.compositor_state,
+                        &self.qh,
+                        pointer,
+                        serial,
+                        shape,
+                        integer_scale,
+                    );
+                    if applied {
+                        self.current_cursor_shape = Some((window_id, shape));
+                    }
                 }
             }
         }
     }
 
     pub fn handle_key_press_or_repeat(&mut self, event: &SctkKeyEvent, repeat: bool) {
-        let Some(window_id) = self.focused_window_id else {
+        let Some(window_id) = self.keyboard_focus_window_id else {
             return;
         };
         let key = xkb_keysym_to_key(event.keysym.raw());
@@ -253,10 +132,15 @@ impl PointerHandler for WaylandState {
         for event in events {
             let window_id = self.window_id_for_surface(&event.surface);
 
-            // Always end any active layer drag when BTN_LEFT is released, even outside our surface.
-            if matches!(event.kind, SctkPointerEventKind::Release { button, .. } if button == BTN_LEFT) {
-                self.pointer_left_pressed = false;
-                self.finish_all_layer_drags();
+            // Always update serial & end any active layer drag when BTN_LEFT is released,
+            // even outside our surface.
+            if let SctkPointerEventKind::Release { button, serial, .. } = event.kind {
+                let seat = self.pointer_seat.clone();
+                self.record_interaction_serial(seat.as_ref(), serial);
+                if button == BTN_LEFT {
+                    self.pointer_left_pressed = false;
+                    self.finish_all_layer_drags();
+                }
             }
 
             let Some(win_id) = window_id else {
@@ -274,6 +158,7 @@ impl PointerHandler for WaylandState {
                 SctkPointerEventKind::Enter { serial } => {
                     self.pointer_enter_serial = Some(serial);
                     self.pointer_window_id = Some(win_id);
+                    self.last_pointer_pos = event.position;
                     // Force fresh cursor application on surface enter.
                     self.current_cursor_shape = None;
                     if let Some(win) = self.windows.get_mut(&win_id) {
@@ -311,6 +196,7 @@ impl PointerHandler for WaylandState {
                 }
                 SctkPointerEventKind::Motion { time } => {
                     self.pointer_window_id = Some(win_id);
+                    self.last_pointer_pos = event.position;
                     if let Some(win) = self.windows.get_mut(&win_id) {
                         win.update_pointer_pos(event.position);
                         if win.is_layer_dragging() {
@@ -334,6 +220,9 @@ impl PointerHandler for WaylandState {
                     serial,
                 } => {
                     self.last_pointer_press_serial = Some(serial);
+                    let seat = self.pointer_seat.clone();
+                    self.record_interaction_serial(seat.as_ref(), serial);
+                    self.last_pointer_pos = event.position;
                     if let Some(win) = self.windows.get_mut(&win_id) {
                         win.update_pointer_pos(event.position);
                     }
@@ -375,6 +264,7 @@ impl PointerHandler for WaylandState {
                     }
                 }
                 SctkPointerEventKind::Release { time, button, .. } => {
+                    self.last_pointer_pos = event.position;
                     if let Some(btn) = map_mouse_button(button) {
                         self.push_event(PendingEvent::Surface {
                             window_id: win_id,
@@ -453,41 +343,17 @@ impl KeyboardHandler for WaylandState {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
-        _serial: u32,
+        serial: u32,
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
+        self.last_input_serial = serial;
         let Some(win_id) = self.window_id_for_surface(surface) else {
+            self.keyboard_focus_window_id = None;
             return;
         };
-        if self.focused_window_id == Some(win_id) {
-            return;
-        }
-        if let Some(prev_id) = self.focused_window_id.replace(win_id)
-            && let Some(prev) = self.windows.get_mut(&prev_id)
-            && prev.focused
-        {
-            prev.focused = false;
-            self.push_event(PendingEvent::Window {
-                window_id: prev_id,
-                event: WindowEvent::Blurred,
-            });
-            self.push_event(PendingEvent::Surface {
-                window_id: prev_id,
-                event: SurfaceEventData::Blur,
-            });
-        }
-        if let Some(win) = self.windows.get_mut(&win_id) {
-            win.focused = true;
-        }
-        self.push_event(PendingEvent::Window {
-            window_id: win_id,
-            event: WindowEvent::Focused,
-        });
-        self.push_event(PendingEvent::Surface {
-            window_id: win_id,
-            event: SurfaceEventData::Focus,
-        });
+        self.keyboard_focus_window_id = Some(win_id);
+        self.apply_window_focus_change(win_id, true);
     }
 
     fn leave(
@@ -499,24 +365,13 @@ impl KeyboardHandler for WaylandState {
         _serial: u32,
     ) {
         let Some(win_id) = self.window_id_for_surface(surface) else {
+            self.keyboard_focus_window_id = None;
             return;
         };
-        if self.focused_window_id == Some(win_id) {
-            self.focused_window_id = None;
+        if self.keyboard_focus_window_id == Some(win_id) {
+            self.keyboard_focus_window_id = None;
         }
-        if let Some(win) = self.windows.get_mut(&win_id)
-            && win.focused
-        {
-            win.focused = false;
-            self.push_event(PendingEvent::Window {
-                window_id: win_id,
-                event: WindowEvent::Blurred,
-            });
-            self.push_event(PendingEvent::Surface {
-                window_id: win_id,
-                event: SurfaceEventData::Blur,
-            });
-        }
+        self.apply_window_focus_change(win_id, false);
     }
 
     fn press_key(
@@ -524,9 +379,11 @@ impl KeyboardHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _serial: u32,
+        serial: u32,
         event: SctkKeyEvent,
     ) {
+        let seat = self.keyboard_seat.clone();
+        self.record_interaction_serial(seat.as_ref(), serial);
         self.handle_key_press_or_repeat(&event, false);
     }
 
@@ -546,10 +403,12 @@ impl KeyboardHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
-        _serial: u32,
+        serial: u32,
         event: SctkKeyEvent,
     ) {
-        let Some(window_id) = self.focused_window_id else {
+        let seat = self.keyboard_seat.clone();
+        self.record_interaction_serial(seat.as_ref(), serial);
+        let Some(window_id) = self.keyboard_focus_window_id else {
             return;
         };
         let key = xkb_keysym_to_key(event.keysym.raw());
@@ -581,7 +440,7 @@ impl KeyboardHandler for WaylandState {
             return;
         }
         self.modifiers = mapped;
-        if let Some(window_id) = self.focused_window_id {
+        if let Some(window_id) = self.keyboard_focus_window_id {
             self.push_event(PendingEvent::Surface {
                 window_id,
                 event: SurfaceEventData::ModifiersChanged { mods: mapped },
@@ -590,9 +449,191 @@ impl KeyboardHandler for WaylandState {
     }
 }
 
+/// Pure primary-touch state machine helper shared by `TouchHandler` and unit tests.
+pub fn step_touch_down(
+    active: &mut Option<ActiveTouchState>,
+    window_id: u64,
+    id: i32,
+    pos: (f64, f64),
+    mods: Modifiers,
+    time: u32,
+) -> Option<PendingEvent> {
+    if active.is_some() {
+        return None;
+    }
+    *active = Some(ActiveTouchState { id, window_id, pos });
+    Some(PendingEvent::Surface {
+        window_id,
+        event: SurfaceEventData::PointerDown {
+            x: pos.0,
+            y: pos.1,
+            button: MouseButton::Primary,
+            clicks: 1,
+            mods,
+            pointer_kind: PointerKind::Touch,
+            time_seconds: f64::from(time) / 1000.0,
+        },
+    })
+}
+
+pub fn step_touch_motion(
+    active: &mut Option<ActiveTouchState>,
+    id: i32,
+    pos: (f64, f64),
+    mods: Modifiers,
+    time: u32,
+) -> Option<PendingEvent> {
+    let t = active.as_mut().filter(|t| t.id == id)?;
+    t.pos = pos;
+    Some(PendingEvent::Surface {
+        window_id: t.window_id,
+        event: SurfaceEventData::PointerMove {
+            x: pos.0,
+            y: pos.1,
+            mods,
+            pointer_kind: PointerKind::Touch,
+            time_seconds: f64::from(time) / 1000.0,
+        },
+    })
+}
+
+pub fn step_touch_up(
+    active: &mut Option<ActiveTouchState>,
+    id: i32,
+    mods: Modifiers,
+    time: u32,
+) -> Option<PendingEvent> {
+    if active.is_none_or(|t| t.id != id) {
+        return None;
+    }
+    let t = active.take()?;
+    Some(PendingEvent::Surface {
+        window_id: t.window_id,
+        event: SurfaceEventData::PointerUp {
+            x: t.pos.0,
+            y: t.pos.1,
+            button: MouseButton::Primary,
+            mods,
+            pointer_kind: PointerKind::Touch,
+            time_seconds: f64::from(time) / 1000.0,
+        },
+    })
+}
+
+pub fn step_touch_cancel(
+    active: &mut Option<ActiveTouchState>,
+    mods: Modifiers,
+) -> Option<PendingEvent> {
+    let t = active.take()?;
+    Some(PendingEvent::Surface {
+        window_id: t.window_id,
+        event: SurfaceEventData::PointerCancel {
+            x: t.pos.0,
+            y: t.pos.1,
+            mods,
+            pointer_kind: PointerKind::Touch,
+            time_seconds: 0.0,
+        },
+    })
+}
+
+impl TouchHandler for WaylandState {
+    fn down(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        serial: u32,
+        time: u32,
+        surface: wl_surface::WlSurface,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        let seat = self.touch_seat.clone();
+        self.record_interaction_serial(seat.as_ref(), serial);
+        self.last_pointer_press_serial = Some(serial);
+        let Some(win_id) = self.window_id_for_surface(&surface) else {
+            return;
+        };
+        if let Some(ev) = step_touch_down(
+            &mut self.active_touch,
+            win_id,
+            id,
+            position,
+            self.modifiers,
+            time,
+        ) {
+            self.push_event(ev);
+        }
+    }
+
+    fn up(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        serial: u32,
+        time: u32,
+        id: i32,
+    ) {
+        self.last_input_serial = serial;
+        if let Some(ev) = step_touch_up(&mut self.active_touch, id, self.modifiers, time) {
+            self.push_event(ev);
+        }
+    }
+
+    fn motion(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        time: u32,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        if let Some(ev) =
+            step_touch_motion(&mut self.active_touch, id, position, self.modifiers, time)
+        {
+            self.push_event(ev);
+        }
+    }
+
+    fn shape(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        _id: i32,
+        _major: f64,
+        _minor: f64,
+    ) {
+    }
+
+    fn orientation(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _touch: &wl_touch::WlTouch,
+        _id: i32,
+        _orientation: f64,
+    ) {
+    }
+
+    fn cancel(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _touch: &wl_touch::WlTouch) {
+        if let Some(ev) = step_touch_cancel(&mut self.active_touch, self.modifiers) {
+            self.push_event(ev);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+    use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+    use zako_core::{CursorShape, input::Key};
+
+    use crate::state::{POPUP_GRAB_SERIAL_MAX_AGE, is_popup_grab_serial_fresh};
 
     #[test]
     fn all_cursor_shapes_map_cleanly() {
@@ -609,5 +650,83 @@ mod tests {
         assert_eq!(evdev_keycode_to_physical_and_hid(30), (Key::KeyA, 0x04));
         assert_eq!(evdev_keycode_to_physical_and_hid(28), (Key::Enter, 0x28));
         assert_eq!(evdev_keycode_to_physical_and_hid(9999), (Key::Unknown, 0));
+    }
+
+    #[test]
+    fn popup_grab_serial_freshness_enforces_age_and_single_use() {
+        assert!(is_popup_grab_serial_fresh(Duration::from_millis(0), false));
+        assert!(is_popup_grab_serial_fresh(POPUP_GRAB_SERIAL_MAX_AGE, false));
+        assert!(!is_popup_grab_serial_fresh(
+            POPUP_GRAB_SERIAL_MAX_AGE + Duration::from_millis(1),
+            false
+        ));
+        assert!(!is_popup_grab_serial_fresh(Duration::from_millis(10), true));
+    }
+
+    #[test]
+    fn touch_tracks_primary_point_and_ignores_secondary_fingers() {
+        let mut active = None;
+        let down1 = step_touch_down(&mut active, 7, 0, (12.0, 24.0), Modifiers::NONE, 1000);
+        assert!(matches!(
+            down1,
+            Some(PendingEvent::Surface {
+                window_id: 7,
+                event: SurfaceEventData::PointerDown {
+                    x: 12.0,
+                    y: 24.0,
+                    button: MouseButton::Primary,
+                    pointer_kind: PointerKind::Touch,
+                    ..
+                }
+            })
+        ));
+        assert!(step_touch_down(&mut active, 7, 1, (50.0, 60.0), Modifiers::NONE, 1010).is_none());
+        assert!(step_touch_motion(&mut active, 1, (55.0, 65.0), Modifiers::NONE, 1020).is_none());
+
+        let mv = step_touch_motion(&mut active, 0, (20.0, 30.0), Modifiers::SHIFT, 1030);
+        assert!(matches!(
+            mv,
+            Some(PendingEvent::Surface {
+                window_id: 7,
+                event: SurfaceEventData::PointerMove {
+                    x: 20.0,
+                    y: 30.0,
+                    pointer_kind: PointerKind::Touch,
+                    ..
+                }
+            })
+        ));
+
+        let up = step_touch_up(&mut active, 0, Modifiers::NONE, 1040);
+        assert!(matches!(
+            up,
+            Some(PendingEvent::Surface {
+                window_id: 7,
+                event: SurfaceEventData::PointerUp {
+                    x: 20.0,
+                    y: 30.0,
+                    button: MouseButton::Primary,
+                    pointer_kind: PointerKind::Touch,
+                    ..
+                }
+            })
+        ));
+        assert!(active.is_none());
+
+        let _ = step_touch_down(&mut active, 7, 2, (5.0, 6.0), Modifiers::NONE, 2000);
+        let cancel = step_touch_cancel(&mut active, Modifiers::NONE);
+        assert!(matches!(
+            cancel,
+            Some(PendingEvent::Surface {
+                window_id: 7,
+                event: SurfaceEventData::PointerCancel {
+                    x: 5.0,
+                    y: 6.0,
+                    pointer_kind: PointerKind::Touch,
+                    ..
+                }
+            })
+        ));
+        assert!(active.is_none());
     }
 }

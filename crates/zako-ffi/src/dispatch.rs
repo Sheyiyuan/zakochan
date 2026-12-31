@@ -73,30 +73,39 @@ fn dispatch_surface_with_text_followup(
         && (res & ZAKO_EVENT_HANDLED) == 0
         && window_alive()
     {
-        let text_ev = SurfaceEventData::TextInput { text: text.clone() };
+        let text_ev = SurfaceEventData::TextInput {
+            text: text.clone(),
+            replace: None,
+        };
         let _ = dispatch_surface_callback(cbs, window_id, &text_ev);
     }
 }
 
-fn dispatch_app_callback(cbs: &ZakoAppCallbacks, ev: &AppEvent) -> u8 {
+pub(crate) fn dispatch_app_callback(cbs: &ZakoAppCallbacks, ev: &AppEvent) -> u8 {
     let Some(cb) = cbs.on_app_event else {
         return ZAKO_EVENT_IGNORED;
     };
-    let (kind, flags) = match *ev {
-        AppEvent::Ready => (ZAKO_APP_EVENT_READY, 0),
-        AppEvent::Dispatch => (ZAKO_APP_EVENT_DISPATCH, 0),
-        AppEvent::QuitRequested => (ZAKO_APP_EVENT_QUIT_REQUESTED, 0),
-        AppEvent::Terminating => (ZAKO_APP_EVENT_TERMINATING, 0),
+    let (kind, flags, text) = match ev {
+        AppEvent::Ready => (ZAKO_APP_EVENT_READY, 0, ZakoStr::default()),
+        AppEvent::Dispatch => (ZAKO_APP_EVENT_DISPATCH, 0, ZakoStr::default()),
+        AppEvent::QuitRequested => (ZAKO_APP_EVENT_QUIT_REQUESTED, 0, ZakoStr::default()),
+        AppEvent::Terminating => (ZAKO_APP_EVENT_TERMINATING, 0, ZakoStr::default()),
         AppEvent::ThemeChanged { is_dark } => (
             ZAKO_APP_EVENT_THEME_CHANGED,
-            if is_dark { ZAKO_APP_EVENT_FLAG_DARK } else { 0 },
+            if *is_dark { ZAKO_APP_EVENT_FLAG_DARK } else { 0 },
+            ZakoStr::default(),
         ),
-        AppEvent::DisplaysChanged => (ZAKO_APP_EVENT_DISPLAYS_CHANGED, 0),
+        AppEvent::DisplaysChanged => (ZAKO_APP_EVENT_DISPLAYS_CHANGED, 0, ZakoStr::default()),
+        AppEvent::OpenFiles { paths_utf8 } => (
+            ZAKO_APP_EVENT_OPEN_FILES,
+            0,
+            ZakoStr::from_utf8_str(paths_utf8),
+        ),
     };
     let c_ev = ZakoAppEvent {
         kind,
         flags,
-        text: ZakoStr::default(),
+        text,
         reserved: 0,
     };
     cb(cbs.user_data, &c_ev)
@@ -127,7 +136,11 @@ fn dispatch_window_callback(cbs: &ZakoAppCallbacks, window_id: u64, ev: WindowEv
     cb(cbs.user_data, window_id, &c_ev)
 }
 
-fn dispatch_surface_callback(cbs: &ZakoAppCallbacks, window_id: u64, ev: &SurfaceEventData) -> u8 {
+pub(crate) fn dispatch_surface_callback(
+    cbs: &ZakoAppCallbacks,
+    window_id: u64,
+    ev: &SurfaceEventData,
+) -> u8 {
     let Some(cb) = cbs.on_surface_event else {
         return ZAKO_EVENT_IGNORED;
     };
@@ -216,6 +229,21 @@ fn dispatch_surface_callback(cbs: &ZakoAppCallbacks, window_id: u64, ev: &Surfac
             time_seconds: *time_seconds,
             ..Default::default()
         },
+        SurfaceEventData::PointerCancel {
+            x,
+            y,
+            mods,
+            pointer_kind,
+            time_seconds,
+        } => ZakoSurfaceEvent {
+            kind: ZAKO_SURF_EVENT_POINTER_CANCEL,
+            x: *x,
+            y: *y,
+            mods: mods.bits(),
+            pointer_kind: *pointer_kind as u8,
+            time_seconds: *time_seconds,
+            ..Default::default()
+        },
         SurfaceEventData::PointerScroll {
             x,
             y,
@@ -278,11 +306,43 @@ fn dispatch_surface_callback(cbs: &ZakoAppCallbacks, window_id: u64, ev: &Surfac
             mods: mods.bits(),
             ..Default::default()
         },
-        SurfaceEventData::TextInput { text } => ZakoSurfaceEvent {
-            kind: ZAKO_SURF_EVENT_TEXT_INPUT,
-            text: ZakoStr::from_utf8_str(text),
-            ..Default::default()
-        },
+        SurfaceEventData::TextInput { text, replace } => {
+            let (flags, replace_start, replace_end) = match replace {
+                Some((start, end)) => (ZAKO_SURF_FLAG_HAS_REPLACE, *start, *end),
+                None => (0, 0, 0),
+            };
+            ZakoSurfaceEvent {
+                kind: ZAKO_SURF_EVENT_TEXT_INPUT,
+                flags,
+                text: ZakoStr::from_utf8_str(text),
+                replace_start,
+                replace_end,
+                ..Default::default()
+            }
+        }
+        SurfaceEventData::TextComposition {
+            text,
+            caret_begin_byte,
+            caret_end_byte,
+            has_caret,
+            canceled,
+        } => {
+            let mut flags = 0u32;
+            if *has_caret {
+                flags |= ZAKO_SURF_FLAG_HAS_CARET;
+            }
+            if *canceled {
+                flags |= ZAKO_SURF_FLAG_CANCELED;
+            }
+            ZakoSurfaceEvent {
+                kind: ZAKO_SURF_EVENT_TEXT_COMPOSITION,
+                flags,
+                text: ZakoStr::from_utf8_str(text),
+                caret_begin_byte: *caret_begin_byte,
+                caret_end_byte: *caret_end_byte,
+                ..Default::default()
+            }
+        }
         SurfaceEventData::Focus => ZakoSurfaceEvent {
             kind: ZAKO_SURF_EVENT_FOCUS,
             ..Default::default()

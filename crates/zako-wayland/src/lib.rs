@@ -1,17 +1,29 @@
 //! Wayland-native runtime for `zakochan` built on `smithay-client-toolkit`,
 //! `calloop`, `ksni`, and `ashpd` (zero GTK/GLib dependencies).
 
+mod clipboard;
+mod clipboard_io;
+mod cursor;
+mod ime;
 mod input;
+mod keymap;
 mod layer_geometry;
 mod output;
+mod popup;
+mod portal;
 mod runtime;
+mod seat;
 mod state;
+mod state_dispatch;
 mod surface;
 mod theme;
 mod tray;
 mod window;
+mod window_map;
 mod window_ops;
 
+pub use clipboard::{CLIPBOARD_FORMAT_PNG, CLIPBOARD_FORMAT_TEXT};
+pub use portal::{ParsedOpenUri, PortalWorker, validate_and_parse_open_uri};
 pub use runtime::{ControlHandle, WaylandRuntime};
 pub use tray::TrayMenuNode;
 
@@ -19,6 +31,7 @@ use std::ffi::c_void;
 
 use zako_core::{
     CursorShape, InputRegion, KeyboardInteractivity, Layer, Modifiers, Rect, Size,
+    ime::CaretRect,
     input::{Key, MouseButton, PointerKind, ScrollPhase},
 };
 
@@ -105,6 +118,74 @@ pub struct LayerCreateParams {
     pub keyboard: KeyboardInteractivity,
 }
 
+/// Flyout placement side matching `ZAKO_SIDE_*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlyoutSide {
+    Bottom,
+    Top,
+    Right,
+    Left,
+}
+
+/// Flyout alignment along the anchor edge matching `ZAKO_ALIGN_*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlyoutAlign {
+    Start,
+    Center,
+    End,
+}
+
+/// Flyout (`xdg_popup`) creation parameters passed from FFI into [`WaylandRuntime`].
+#[derive(Debug, Clone)]
+pub struct FlyoutCreateParams {
+    pub parent_window_id: Option<u64>,
+    pub tray_id: Option<u64>,
+    pub anchor: Rect,
+    pub gap: i32,
+    pub side: FlyoutSide,
+    pub align: FlyoutAlign,
+    pub focusable: bool,
+    pub popover: bool,
+}
+
+/// Text input (`zwp_text_input_v3`) configuration passed from FFI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextInputParams {
+    pub active: bool,
+    pub no_input_method: bool,
+    pub multiline: bool,
+    pub secure: bool,
+    pub caret: CaretRect,
+    pub surrounding_text: String,
+    pub cursor_byte: usize,
+    pub anchor_byte: usize,
+    pub keyboard_kind: u8,
+    pub return_key_kind: u8,
+    pub capitalize_kind: u8,
+    pub autocorrect_kind: u8,
+}
+
+/// Portal file-chooser parameters passed from FFI.
+#[derive(Debug, Clone, Default)]
+pub struct FileDialogParams {
+    pub title: String,
+    pub accept_label: String,
+    pub directory: String,
+    pub default_name: String,
+    pub filters_spec: String,
+    pub multiple: bool,
+    pub folders: bool,
+    pub modal: bool,
+}
+
+/// Portal desktop notification parameters passed from FFI.
+#[derive(Debug, Clone, Default)]
+pub struct NotificationParams {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+}
+
 /// Window creation parameters passed from FFI into [`WaylandRuntime`].
 #[derive(Debug, Clone)]
 pub struct WindowCreateParams {
@@ -113,6 +194,7 @@ pub struct WindowCreateParams {
     pub app_id: String,
     pub parent_window_id: Option<u64>,
     pub layer: Option<LayerCreateParams>,
+    pub flyout: Option<FlyoutCreateParams>,
     pub bounds: Rect,
     pub min_size: Size,
     pub max_size: Size,
@@ -154,6 +236,7 @@ pub enum AppEvent {
     Terminating,
     ThemeChanged { is_dark: bool },
     DisplaysChanged,
+    OpenFiles { paths_utf8: String },
 }
 
 /// Window-level events queued for main-thread callback delivery.
@@ -214,6 +297,13 @@ pub enum SurfaceEventData {
         pointer_kind: PointerKind,
         time_seconds: f64,
     },
+    PointerCancel {
+        x: f64,
+        y: f64,
+        mods: Modifiers,
+        pointer_kind: PointerKind,
+        time_seconds: f64,
+    },
     PointerScroll {
         x: f64,
         y: f64,
@@ -246,6 +336,14 @@ pub enum SurfaceEventData {
     },
     TextInput {
         text: String,
+        replace: Option<(i32, i32)>,
+    },
+    TextComposition {
+        text: String,
+        caret_begin_byte: i32,
+        caret_end_byte: i32,
+        has_caret: bool,
+        canceled: bool,
     },
     Focus,
     Blur,

@@ -12,7 +12,9 @@ use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     activation::ActivationState,
     compositor::CompositorState,
+    data_device_manager::DataDeviceManagerState,
     output::OutputState,
+    primary_selection::PrimarySelectionManagerState,
     registry::{RegistryState, SimpleGlobal},
     seat::SeatState,
     shell::{wlr_layer::LayerShell, xdg::XdgShell},
@@ -23,14 +25,19 @@ use wayland_protocols::wp::{
     cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
     fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     viewporter::client::wp_viewporter::WpViewporter,
 };
 use zako_core::{CursorShape, DisplayInfo, InputRegion, Modifiers, Rect, Size};
 
 use crate::{
     AppEvent, NativeHandles, PendingEvent, PixelFormat, ResizeEdge, RuntimeConfig, SurfaceMetrics,
-    TrayCreateParams, WaylandError, WindowCreateParams,
+    TextInputParams, TrayCreateParams, WaylandError, WindowCreateParams,
+    clipboard::ClipboardState,
+    cursor::FallbackCursorState,
+    ime::ImeState,
     output::collect_displays,
+    portal::PortalWorker,
     state::WaylandState,
     surface::ShmSurfaceState,
     theme,
@@ -68,6 +75,7 @@ impl ControlHandle {
 pub struct WaylandRuntime {
     event_loop: EventLoop<'static, WaylandState>,
     state: WaylandState,
+    portal_worker: Arc<PortalWorker>,
     theme_watcher: theme::ThemeWatcherHandle,
     quit_requested: Arc<AtomicBool>,
     ready_emitted: bool,
@@ -93,6 +101,9 @@ impl WaylandRuntime {
         let layer_shell = LayerShell::bind(&globals, &qh).ok();
         let xdg_shell = XdgShell::bind(&globals, &qh).ok();
         let activation_state = ActivationState::bind(&globals, &qh).ok();
+        let data_device_mgr = DataDeviceManagerState::bind(&globals, &qh).ok();
+        let primary_selection_mgr = PrimarySelectionManagerState::bind(&globals, &qh).ok();
+        let text_input_mgr = SimpleGlobal::<ZwpTextInputManagerV3, 1>::bind(&globals, &qh).ok();
         let viewporter = SimpleGlobal::<WpViewporter, 1>::bind(&globals, &qh).ok();
         let fractional_scale_mgr =
             SimpleGlobal::<WpFractionalScaleManagerV1, 1>::bind(&globals, &qh).ok();
@@ -111,7 +122,8 @@ impl WaylandRuntime {
         let (tray_tx, tray_rx) = calloop::channel::channel::<TrayChannelMsg>();
         let (theme_tx, theme_rx) = calloop::channel::channel::<bool>();
 
-        let initial_dark = theme::probe_initial_dark();
+        let portal_worker = Arc::new(PortalWorker::spawn());
+        let initial_dark = portal_worker.probe_initial_dark(theme::PORTAL_PROBE_TIMEOUT);
 
         let mut state = WaylandState {
             conn: conn.clone(),
@@ -123,6 +135,9 @@ impl WaylandRuntime {
             layer_shell,
             xdg_shell,
             activation_state,
+            data_device_mgr,
+            primary_selection_mgr,
+            text_input_mgr,
             viewporter,
             fractional_scale_mgr,
             relative_pointer_mgr,
@@ -135,17 +150,28 @@ impl WaylandRuntime {
             keyboard_seat: None,
             pointer: None,
             pointer_seat: None,
+            touch: None,
+            touch_seat: None,
             relative_pointer: None,
             cursor_shape_device: None,
+            fallback_cursor: FallbackCursorState::default(),
 
             modifiers: Modifiers::NONE,
             pointer_left_pressed: false,
+            last_pointer_pos: (0.0, 0.0),
             pointer_enter_serial: None,
             last_pointer_press_serial: None,
+            last_input_serial: 0,
+            last_interaction: None,
             pointer_window_id: None,
+            active_touch: None,
             current_cursor_shape: None,
+            keyboard_focus_window_id: None,
             focused_window_id: None,
             last_click: None,
+
+            ime: ImeState::default(),
+            clipboard: ClipboardState::default(),
 
             app_id: if config.app_id.is_empty() {
                 config.name
@@ -172,6 +198,12 @@ impl WaylandRuntime {
         event_queue
             .roundtrip(&mut state)
             .map_err(|err| WaylandError::Backend(format!("initial Wayland roundtrip failed: {err}")))?;
+        // Bind clipboard and text-input devices for any seats already present before SeatHandler::new_seat.
+        let initial_seats: Vec<_> = state.seat_state.seats().collect();
+        for seat in &initial_seats {
+            state.bind_clipboard_for_seat(seat);
+            state.bind_text_input_for_seat(seat, false);
+        }
         state.initial_outputs_seen = true;
 
         WaylandSource::new(conn, event_queue)
@@ -222,6 +254,7 @@ impl WaylandRuntime {
             Self {
                 event_loop,
                 state,
+                portal_worker,
                 theme_watcher,
                 quit_requested,
                 ready_emitted: false,
@@ -294,6 +327,17 @@ impl WaylandRuntime {
         self.state.quit_pending = false;
     }
 
+    /// Non-blocking Wayland protocol pump (answers `xdg_wm_base::ping` and
+    /// flushes socket) without invoking any C/Go callbacks. Safe to call in
+    /// short intervals while waiting on a background modal portal dialog.
+    pub fn pump_protocol_nonblocking(&mut self) {
+        let _ = self.state.conn.flush();
+        let _ = self
+            .event_loop
+            .dispatch(Some(Duration::ZERO), &mut self.state);
+        let _ = self.state.conn.flush();
+    }
+
     pub fn flush(&self) {
         let _ = self.state.conn.flush();
     }
@@ -306,6 +350,14 @@ impl WaylandRuntime {
 
     pub fn set_activation_token(&mut self, token: Option<String>) {
         self.state.activation_token = token;
+    }
+
+    pub fn take_activation_token(&mut self) -> Option<String> {
+        self.state.activation_token.take()
+    }
+
+    pub fn portal_worker(&self) -> Arc<PortalWorker> {
+        Arc::clone(&self.portal_worker)
     }
 
     pub fn displays(&self) -> Vec<DisplayInfo> {
@@ -530,6 +582,14 @@ impl WaylandRuntime {
         Ok(())
     }
 
+    pub fn surface_set_text_input(
+        &mut self,
+        window_id: u64,
+        params: TextInputParams,
+    ) -> Result<(), WaylandError> {
+        self.state.set_surface_text_input(window_id, params)
+    }
+
     pub fn surface_native_handles(&self, window_id: u64) -> Result<NativeHandles, WaylandError> {
         let Some(win) = self.state.windows.get(&window_id) else {
             return Err(WaylandError::NotFound);
@@ -538,6 +598,32 @@ impl WaylandRuntime {
             &self.state.conn,
             win.wl_surface(),
         ))
+    }
+
+    // ── Clipboard Operations ────────────────────────────────────────────────
+
+    pub fn clipboard_write_text(&mut self, text: String) -> Result<(), WaylandError> {
+        self.state.clipboard_write_text(text)
+    }
+
+    pub fn clipboard_write_png(&mut self, png: Vec<u8>) -> Result<(), WaylandError> {
+        self.state.clipboard_write_png(png)
+    }
+
+    pub fn clipboard_read_text(&self) -> Result<Vec<u8>, WaylandError> {
+        self.state.clipboard_read_text()
+    }
+
+    pub fn clipboard_read_png(&self) -> Result<Vec<u8>, WaylandError> {
+        self.state.clipboard_read_png()
+    }
+
+    pub fn clipboard_formats(&self) -> u32 {
+        self.state.clipboard_formats()
+    }
+
+    pub fn clipboard_clear(&mut self) -> Result<(), WaylandError> {
+        self.state.clipboard_clear()
     }
 
     // ── Tray Operations ─────────────────────────────────────────────────────
@@ -617,16 +703,16 @@ impl WaylandRuntime {
 
 impl Drop for WaylandRuntime {
     fn drop(&mut self) {
+        self.portal_worker.shutdown();
         self.theme_watcher.shutdown();
+        self.state.clipboard.shutdown();
+        self.state.ime.destroy();
+        self.state.fallback_cursor.destroy();
         let trays: Vec<TrayHandle> = self.state.trays.drain().map(|(_, h)| h).collect();
         for mut h in trays {
             h.shutdown();
         }
-        let windows: Vec<_> = self.state.windows.drain().map(|(_, w)| w).collect();
-        for mut w in windows {
-            w.surface.clear_pending_frame();
-            w.unmap_surface();
-        }
+        self.state.unmap_all_windows_ordered();
         let _ = self.state.conn.flush();
     }
 }

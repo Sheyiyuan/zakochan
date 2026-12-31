@@ -1,12 +1,12 @@
 //! Surface and DamageSurface FFI symbols.
 
-use zako_core::{CursorShape, Rect};
-use zako_wayland::PixelFormat;
+use zako_core::{CursorShape, Rect, ime::CaretRect};
+use zako_wayland::{PixelFormat, TextInputParams};
 
 use crate::abi::*;
 use crate::{
-    ZakoApp, check_main_thread, check_out_ptr, ffi_catch_status, map_wayland_err,
-    read_sized_struct, read_zako_str, with_runtime, with_runtime_mut, write_aligned_out,
+    ZakoApp, check_out_ptr, map_wayland_err, read_sized_struct, read_zako_str, with_runtime,
+    with_runtime_mut, write_aligned_out,
 };
 
 fn parse_cursor_shape(raw: u8) -> Option<CursorShape> {
@@ -214,36 +214,57 @@ pub unsafe extern "C" fn zako_surface_set_cursor(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_surface_set_text_input(
     app: *mut ZakoApp,
-    _window_id: u64,
+    window_id: u64,
     config: *const ZakoTextInputConfig,
 ) -> ZakoStatus {
-    ffi_catch_status(|| {
-        if let Err(code) = unsafe { check_main_thread(app) } {
-            return code;
-        }
-        let cfg = match unsafe { read_sized_struct(config) } {
-            Ok(c) => c,
-            Err(code) => return code,
-        };
-        if !cfg.caret.x.is_finite()
-            || !cfg.caret.y.is_finite()
-            || !cfg.caret.width.is_finite()
-            || !cfg.caret.height.is_finite()
-        {
-            return ZAKO_ERR_INVALID_ARG;
-        }
-        if let Err(code) = unsafe { read_zako_str(cfg.surrounding_text) } {
-            return code;
-        }
-        if cfg.cursor_byte < 0
-            || cfg.anchor_byte < 0
-            || (cfg.cursor_byte as usize) > cfg.surrounding_text.len
-            || (cfg.anchor_byte as usize) > cfg.surrounding_text.len
-        {
-            return ZAKO_ERR_INVALID_ARG;
-        }
-        ZAKO_ERR_NOT_IMPLEMENTED
-    })
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            let cfg = match read_sized_struct(config) {
+                Ok(c) => c,
+                Err(code) => return code,
+            };
+            if !cfg.caret.x.is_finite()
+                || !cfg.caret.y.is_finite()
+                || !cfg.caret.width.is_finite()
+                || !cfg.caret.height.is_finite()
+            {
+                return ZAKO_ERR_INVALID_ARG;
+            }
+            let surrounding_text = match read_zako_str(cfg.surrounding_text) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            if cfg.cursor_byte < 0
+                || cfg.anchor_byte < 0
+                || (cfg.cursor_byte as usize) > surrounding_text.len()
+                || (cfg.anchor_byte as usize) > surrounding_text.len()
+            {
+                return ZAKO_ERR_INVALID_ARG;
+            }
+            let params = TextInputParams {
+                active: (cfg.flags & ZAKO_TEXT_INPUT_ACTIVE) != 0,
+                no_input_method: (cfg.flags & ZAKO_TEXT_INPUT_NO_INPUT_METHOD) != 0,
+                multiline: (cfg.flags & ZAKO_TEXT_INPUT_MULTILINE) != 0,
+                secure: (cfg.flags & ZAKO_TEXT_INPUT_SECURE) != 0,
+                caret: CaretRect::new(
+                    cfg.caret.x.round() as i32,
+                    cfg.caret.y.round() as i32,
+                    cfg.caret.width.round().max(1.0) as i32,
+                    cfg.caret.height.round().max(1.0) as i32,
+                ),
+                surrounding_text,
+                cursor_byte: cfg.cursor_byte as usize,
+                anchor_byte: cfg.anchor_byte as usize,
+                keyboard_kind: cfg.keyboard_kind,
+                return_key_kind: cfg.return_key_kind,
+                capitalize_kind: cfg.capitalize_kind,
+                autocorrect_kind: cfg.autocorrect_kind,
+            };
+            rt.surface_set_text_input(window_id, params)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
+    }
 }
 
 #[unsafe(no_mangle)]

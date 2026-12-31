@@ -10,15 +10,21 @@
 pub mod abi;
 pub mod app;
 mod dispatch;
+pub mod portal;
 pub mod surface;
 pub mod tray;
 pub mod window;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_cr;
+#[cfg(test)]
+mod tests_m2;
 
 pub use abi::*;
 pub use app::*;
+pub use portal::*;
 pub use surface::*;
 pub use tray::*;
 pub use window::*;
@@ -199,10 +205,6 @@ pub(crate) unsafe fn with_runtime_mut(
     }
 }
 
-pub(crate) unsafe fn check_main_thread(app: *const ZakoApp) -> Result<(), ZakoStatus> {
-    unsafe { with_main_thread(app, |_| ()) }
-}
-
 /// Safely read a `Copy` value from a raw C pointer after checking non-null and natural alignment.
 pub(crate) unsafe fn read_aligned_ptr<T: Copy>(ptr: *const T) -> Result<T, ZakoStatus> {
     if ptr.is_null() || !ptr.is_aligned() {
@@ -215,6 +217,22 @@ pub(crate) unsafe fn read_aligned_ptr<T: Copy>(ptr: *const T) -> Result<T, ZakoS
 pub(crate) fn check_out_ptr<T>(ptr: *mut T) -> Result<(), ZakoStatus> {
     if ptr.is_null() || !ptr.is_aligned() {
         return Err(ZAKO_ERR_INVALID_ARG);
+    }
+    Ok(())
+}
+
+/// Maximum byte length for general FFI config/title/IME/portal/tray strings (4 MiB).
+pub(crate) const MAX_FFI_STRING_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum byte length for clipboard write payloads (32 MiB, matching read limit).
+pub(crate) const MAX_CLIPBOARD_WRITE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Validate an aligned writable C out-pointer and immediately zero-initialize it
+/// so any subsequent error path leaves the output safe for `zako_*_free`.
+pub(crate) unsafe fn zero_out_ptr<T: Default>(ptr: *mut T) -> Result<(), ZakoStatus> {
+    check_out_ptr(ptr)?;
+    unsafe {
+        *ptr = T::default();
     }
     Ok(())
 }
@@ -242,11 +260,34 @@ pub(crate) unsafe fn read_sized_struct<'a, T>(ptr: *const T) -> Result<&'a T, Za
     Ok(unsafe { &*ptr })
 }
 
+/// Read a UTF-8 `ZakoStr` bounded by `MAX_FFI_STRING_BYTES` and rejecting
+/// embedded NUL (`\0`) bytes so Wayland/D-Bus `CString` conversions can never panic.
 pub(crate) unsafe fn read_zako_str(s: ZakoStr) -> Result<String, ZakoStatus> {
     if s.len == 0 {
         return Ok(String::new());
     }
-    if s.ptr.is_null() || s.len > isize::MAX as usize {
+    if s.ptr.is_null() || s.len > MAX_FFI_STRING_BYTES {
+        return Err(ZAKO_ERR_INVALID_ARG);
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(s.ptr, s.len) };
+    if bytes.contains(&0) {
+        return Err(ZAKO_ERR_INVALID_ARG);
+    }
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| ZAKO_ERR_INVALID_ARG)
+}
+
+/// Read a UTF-8 `ZakoStr` for raw clipboard pipe writes, allowing embedded NUL
+/// bytes up to `max_bytes`.
+pub(crate) unsafe fn read_zako_str_allow_nul(
+    s: ZakoStr,
+    max_bytes: usize,
+) -> Result<String, ZakoStatus> {
+    if s.len == 0 {
+        return Ok(String::new());
+    }
+    if s.ptr.is_null() || s.len > max_bytes {
         return Err(ZAKO_ERR_INVALID_ARG);
     }
     let bytes = unsafe { std::slice::from_raw_parts(s.ptr, s.len) };

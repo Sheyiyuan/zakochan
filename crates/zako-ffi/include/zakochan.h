@@ -12,17 +12,19 @@
  *   4. Unless marked [thread-safe], functions must be called on the main thread
  *      (the OS thread that called zako_app_create). All callbacks fire
  *      synchronously on the main thread.
- *   5. Strings (ZakoStr) are UTF-8 byte slices (not NUL-terminated). Borrowed
+ *   5. Strings (ZakoStr) are UTF-8 byte slices (not NUL-terminated; embedded
+ *      NUL bytes are rejected except in clipboard raw text writes). Borrowed
  *      pointers passed into zako_* functions are valid for the call only;
  *      pointers passed into callbacks are valid for the callback duration only.
  *      Heap buffers returned by zakochan must be released with their matching
- *      zako_*_free function.
+ *      zako_*_free function. Out parameters are zero-initialized on entry.
  *   6. Shutdown protocol: callers must stop issuing new [thread-safe] calls
  *      and wait for any in-flight calls to return before invoking
  *      zako_app_destroy on the main thread. Destroying from inside an active
  *      callback is forbidden and returns ZAKO_ERR_ALREADY_RUNNING.
  *   7. Extensible config structs begin with uint32_t struct_size; zakochan
  *      reads this 4-byte prefix first before accessing remaining fields.
+ *      Reserved/unknown flag bits must be 0.
  */
 
 #ifndef ZAKOCHAN_H
@@ -35,9 +37,7 @@
 extern "C" {
 #endif
 
-/* ========================================================================= */
-/* Versioning, Build Features & Status Codes                                 */
-/* ========================================================================= */
+/* === Versioning, Build Features & Status Codes === */
 
 #define ZAKO_ABI_VERSION 0u
 
@@ -61,9 +61,7 @@ typedef int32_t ZakoStatus;
 /* Opaque application handle */
 typedef struct ZakoApp ZakoApp;
 
-/* ========================================================================= */
-/* Fundamental Value Structs                                                 */
-/* ========================================================================= */
+/* === Fundamental Value Structs === */
 
 typedef struct ZakoStr {
     const uint8_t *ptr;
@@ -107,9 +105,7 @@ typedef struct ZakoColor {
     uint8_t a;
 } ZakoColor;
 
-/* ========================================================================= */
-/* Enumerations & Bitmasks                                                   */
-/* ========================================================================= */
+/* === Enumerations & Bitmasks === */
 
 /* ZakoPixelFormat */
 #define ZAKO_PIXEL_PREMUL_BGRA8   0u /* Premultiplied [B,G,R,A] LE (wl_shm ARGB8888) */
@@ -159,21 +155,21 @@ typedef struct ZakoColor {
 #define ZAKO_APP_BACKGROUND (1u << 0)
 
 /* ZakoWindowFlags */
-#define ZAKO_WIN_RESIZABLE                (1u << 0)
-#define ZAKO_WIN_FOCUSABLE                (1u << 1)
-#define ZAKO_WIN_FRAMELESS                (1u << 2)
-#define ZAKO_WIN_TRANSPARENT              (1u << 3)
-#define ZAKO_WIN_ALWAYS_ON_TOP            (1u << 4)
-#define ZAKO_WIN_SKIP_TASKBAR             (1u << 5)
-#define ZAKO_WIN_CENTER                   (1u << 6)
-#define ZAKO_WIN_FULLSCREEN               (1u << 7)
-#define ZAKO_WIN_MAXIMIZED                (1u << 8)
-#define ZAKO_WIN_MOVABLE                  (1u << 9)
-#define ZAKO_WIN_MINIMIZABLE              (1u << 10)
-#define ZAKO_WIN_MAXIMIZABLE              (1u << 11)
-#define ZAKO_WIN_CLOSABLE                 (1u << 12)
-#define ZAKO_WIN_HAS_SHADOW               (1u << 13)
-#define ZAKO_WIN_MODAL                    (1u << 14)
+#define ZAKO_WIN_RESIZABLE                 (1u << 0)
+#define ZAKO_WIN_FOCUSABLE                 (1u << 1)
+#define ZAKO_WIN_FRAMELESS                 (1u << 2)
+#define ZAKO_WIN_TRANSPARENT               (1u << 3)
+#define ZAKO_WIN_ALWAYS_ON_TOP             (1u << 4)
+#define ZAKO_WIN_SKIP_TASKBAR              (1u << 5)
+#define ZAKO_WIN_CENTER                    (1u << 6)
+#define ZAKO_WIN_FULLSCREEN                (1u << 7)
+#define ZAKO_WIN_MAXIMIZED                 (1u << 8)
+#define ZAKO_WIN_MOVABLE                   (1u << 9)
+#define ZAKO_WIN_MINIMIZABLE               (1u << 10)
+#define ZAKO_WIN_MAXIMIZABLE               (1u << 11)
+#define ZAKO_WIN_CLOSABLE                  (1u << 12)
+#define ZAKO_WIN_HAS_SHADOW                (1u << 13)
+#define ZAKO_WIN_MODAL                     (1u << 14)
 #define ZAKO_WIN_VISIBLE_ON_ALL_WORKSPACES (1u << 15)
 #define ZAKO_WIN_HAS_OPACITY               (1u << 16)
 
@@ -186,6 +182,45 @@ typedef struct ZakoColor {
 #define ZAKO_TEXT_INPUT_NO_INPUT_METHOD (1u << 1)
 #define ZAKO_TEXT_INPUT_MULTILINE       (1u << 2)
 #define ZAKO_TEXT_INPUT_SECURE          (1u << 3)
+
+/* ZakoTextKeyboardKind (aligned with mygo/internal/platform.KeyboardKind) */
+#define ZAKO_TEXT_KEYBOARD_DEFAULT 0u
+#define ZAKO_TEXT_KEYBOARD_EMAIL   1u
+#define ZAKO_TEXT_KEYBOARD_NUMBER  2u
+#define ZAKO_TEXT_KEYBOARD_DECIMAL 3u
+#define ZAKO_TEXT_KEYBOARD_PHONE   4u
+#define ZAKO_TEXT_KEYBOARD_URL     5u
+#define ZAKO_TEXT_KEYBOARD_SEARCH  6u
+#define ZAKO_TEXT_KEYBOARD_ASCII   7u
+
+/* ZakoReturnKeyKind (aligned with mygo/internal/platform.ReturnKeyKind) */
+#define ZAKO_RETURN_KEY_DEFAULT 0u
+#define ZAKO_RETURN_KEY_DONE    1u
+#define ZAKO_RETURN_KEY_GO      2u
+#define ZAKO_RETURN_KEY_NEXT    3u
+#define ZAKO_RETURN_KEY_SEARCH  4u
+#define ZAKO_RETURN_KEY_SEND    5u
+
+/* ZakoCapitalizeKind (aligned with mygo/internal/platform.CapitalizeKind) */
+#define ZAKO_CAPITALIZE_DEFAULT    0u
+#define ZAKO_CAPITALIZE_NONE       1u
+#define ZAKO_CAPITALIZE_WORDS      2u
+#define ZAKO_CAPITALIZE_SENTENCES  3u
+#define ZAKO_CAPITALIZE_CHARACTERS 4u
+
+/* ZakoAutocorrectKind (aligned with mygo/internal/platform.AutocorrectKind) */
+#define ZAKO_AUTOCORRECT_DEFAULT 0u
+#define ZAKO_AUTOCORRECT_ON      1u
+#define ZAKO_AUTOCORRECT_OFF     2u
+
+/* ZakoClipboardFormatMask */
+#define ZAKO_CLIPBOARD_FORMAT_TEXT (1u << 0)
+#define ZAKO_CLIPBOARD_FORMAT_PNG  (1u << 1)
+
+/* ZakoFileDialogFlags (reserved bits must be 0) */
+#define ZAKO_FILE_DIALOG_MULTIPLE (1u << 0)
+#define ZAKO_FILE_DIALOG_FOLDERS  (1u << 1)
+#define ZAKO_FILE_DIALOG_MODAL    (1u << 2)
 
 /* ZakoModifiers bitmask (matches mygo/internal/platform.Modifiers) */
 #define ZAKO_MOD_SHIFT (1u << 0)
@@ -288,6 +323,7 @@ typedef struct ZakoColor {
 #define ZAKO_APP_EVENT_TERMINATING      4u
 #define ZAKO_APP_EVENT_THEME_CHANGED    5u /* flags & ZAKO_APP_EVENT_FLAG_DARK */
 #define ZAKO_APP_EVENT_DISPLAYS_CHANGED 6u
+#define ZAKO_APP_EVENT_OPEN_FILES       7u /* '\n'-separated UTF-8 paths (paths with literal '\n' unsupported) */
 
 #define ZAKO_APP_EVENT_FLAG_DARK (1u << 0)
 
@@ -351,9 +387,7 @@ typedef struct ZakoColor {
 /* ZakoNativeBackendKind */
 #define ZAKO_NATIVE_WAYLAND 1u
 
-/* ========================================================================= */
-/* Configuration, Metrics & Event Structs                                    */
-/* ========================================================================= */
+/* === Configuration, Metrics & Event Structs === */
 
 typedef struct ZakoDisplayInfo {
     int64_t id;
@@ -524,74 +558,70 @@ typedef struct ZakoAppConfig {
     ZakoStr app_id;
 } ZakoAppConfig;
 
-/* ========================================================================= */
-/* Library Info & Memory Management                                          */
-/* ========================================================================= */
+typedef struct ZakoFileDialogConfig {
+    uint32_t struct_size;
+    uint32_t flags; /* ZAKO_FILE_DIALOG_*; unknown bits must be 0 */
+    ZakoStr title;
+    ZakoStr accept_label;
+    ZakoStr directory;
+    ZakoStr default_name;
+    ZakoStr filters_spec; /* optional '\n'-separated "Label|*.ext;mime/type" */
+} ZakoFileDialogConfig;
+
+typedef struct ZakoNotificationConfig {
+    uint32_t struct_size;
+    uint32_t flags; /* reserved, must be 0 */
+    ZakoStr id;
+    ZakoStr title;
+    ZakoStr body;
+} ZakoNotificationConfig;
+
+/* === Library Info & Memory Management === */
 
 /* [thread-safe] */
 uint32_t zako_abi_version(void);
-
 /* [thread-safe] */
 uint32_t zako_build_features(void);
-
 /* [thread-safe] Free bytes returned by zakochan APIs. Safe on zeroed/NULL. */
 void zako_bytes_free(ZakoOwnedBytes *bytes);
-
 /* [thread-safe] Free a display list returned by zako_screen_displays. */
 void zako_display_list_free(ZakoDisplayList *list);
 
-/* ========================================================================= */
-/* Backend / App Lifecycle                                                   */
-/* ========================================================================= */
+/* === Backend / App Lifecycle === */
 
 ZakoStatus zako_app_create(
     const ZakoAppConfig *config,
     const ZakoAppCallbacks *callbacks,
     ZakoApp **out_app
 );
-
 ZakoStatus zako_app_destroy(ZakoApp *app);
-
 ZakoStatus zako_app_run(ZakoApp *app);
-
 /* Block until >= 1 native event is processed or zako_app_wake() is called. */
 ZakoStatus zako_app_step(ZakoApp *app);
-
 /* [thread-safe] Returns 1 if caller is on the main thread, 0 otherwise. */
 uint8_t zako_app_is_main_thread(const ZakoApp *app);
-
 /* [thread-safe] Schedule ZAKO_APP_EVENT_DISPATCH on the main thread (coalesced). */
 ZakoStatus zako_app_signal(const ZakoApp *app);
-
 /* [thread-safe] Unblock a pending zako_app_step() call. */
 ZakoStatus zako_app_wake(const ZakoApp *app);
-
 /* [thread-safe] Request the event loop to exit. */
 ZakoStatus zako_app_quit(const ZakoApp *app);
-
 /* Query current portal dark theme preference (0 = light/unknown, 1 = dark). */
 ZakoStatus zako_app_theme_is_dark(const ZakoApp *app, uint8_t *out_is_dark);
-
-/* Stage an XDG activation token (pass NULL or empty string to clear) for the
- * next window show/focus request (corresponds to mygo WithActivationToken). */
+/* Stage an XDG activation token (pass NULL or empty string to clear). */
 ZakoStatus zako_app_set_activation_token(ZakoApp *app, const ZakoStr *token);
 
-/* ========================================================================= */
-/* Screen                                                                    */
-/* ========================================================================= */
+/* === Screen === */
 
 ZakoStatus zako_screen_displays(const ZakoApp *app, ZakoDisplayList *out_list);
 
-/* ========================================================================= */
-/* Window & InputRegion                                                      */
-/* ========================================================================= */
+/* === Window & InputRegion === */
 
 ZakoStatus zako_window_create(
     ZakoApp *app,
     const ZakoWindowConfig *config,
     uint64_t *out_window_id
 );
-
 ZakoStatus zako_window_destroy(ZakoApp *app, uint64_t window_id);
 ZakoStatus zako_window_show(ZakoApp *app, uint64_t window_id);
 ZakoStatus zako_window_show_inactive(ZakoApp *app, uint64_t window_id);
@@ -634,27 +664,14 @@ ZakoStatus zako_window_set_input_region(
     size_t count,
     uint8_t full_surface
 );
-
 ZakoStatus zako_window_start_drag(ZakoApp *app, uint64_t window_id);
 ZakoStatus zako_window_start_resize(ZakoApp *app, uint64_t window_id, uint32_t edge);
 
-/* ========================================================================= */
-/* Surface & DamageSurface                                                   */
-/* ========================================================================= */
+/* === Surface & DamageSurface === */
 
-ZakoStatus zako_surface_metrics(
-    const ZakoApp *app,
-    uint64_t window_id,
-    ZakoSurfaceMetrics *out_metrics
-);
-
+ZakoStatus zako_surface_metrics(const ZakoApp *app, uint64_t window_id, ZakoSurfaceMetrics *out_metrics);
 ZakoStatus zako_surface_request_frame(ZakoApp *app, uint64_t window_id);
-
-ZakoStatus zako_surface_is_occluded(
-    const ZakoApp *app,
-    uint64_t window_id,
-    uint8_t *out_occluded
-);
+ZakoStatus zako_surface_is_occluded(const ZakoApp *app, uint64_t window_id, uint8_t *out_occluded);
 
 /* Present a full frame or incremental damaged rectangles (in device pixels).
  * damage == NULL || damage_count == 0 presents the full surface.
@@ -672,31 +689,21 @@ ZakoStatus zako_surface_present_damage(
     const ZakoRect *damage,
     size_t damage_count
 );
-
 ZakoStatus zako_surface_set_cursor(ZakoApp *app, uint64_t window_id, uint8_t cursor_shape);
-
 ZakoStatus zako_surface_set_text_input(
     ZakoApp *app,
     uint64_t window_id,
     const ZakoTextInputConfig *config
 );
-
 ZakoStatus zako_surface_native_handles(
     const ZakoApp *app,
     uint64_t window_id,
     ZakoNativeHandles *out_handles
 );
 
-/* ========================================================================= */
-/* Tray (StatusNotifierItem / ksni)                                          */
-/* ========================================================================= */
+/* === Tray (StatusNotifierItem / ksni) === */
 
-ZakoStatus zako_tray_create(
-    ZakoApp *app,
-    const ZakoTrayConfig *config,
-    uint64_t *out_tray_id
-);
-
+ZakoStatus zako_tray_create(ZakoApp *app, const ZakoTrayConfig *config, uint64_t *out_tray_id);
 ZakoStatus zako_tray_destroy(ZakoApp *app, uint64_t tray_id);
 ZakoStatus zako_tray_set_tooltip(ZakoApp *app, uint64_t tray_id, const ZakoStr *tooltip);
 ZakoStatus zako_tray_set_title(ZakoApp *app, uint64_t tray_id, const ZakoStr *title);
@@ -717,15 +724,32 @@ ZakoStatus zako_tray_set_icon_rgba(
     uint32_t pixel_format
 );
 
-/* ========================================================================= */
-/* Clipboard                                                                 */
-/* ========================================================================= */
+/* === Clipboard === */
 
 ZakoStatus zako_clipboard_write_text(ZakoApp *app, const ZakoStr *text);
 ZakoStatus zako_clipboard_write_png(ZakoApp *app, const ZakoBytes *png);
 ZakoStatus zako_clipboard_read_text(const ZakoApp *app, ZakoOwnedBytes *out_utf8);
 ZakoStatus zako_clipboard_read_png(const ZakoApp *app, ZakoOwnedBytes *out_png);
+/* Lightweight format probe (ZAKO_CLIPBOARD_FORMAT_* bitmask, zero pipe I/O). */
+ZakoStatus zako_clipboard_formats(ZakoApp *app, uint32_t *out_mask);
 ZakoStatus zako_clipboard_clear(ZakoApp *app);
+
+/* === XDG Desktop Portal === */
+
+/* Multi-path results are '\n'-separated UTF-8 (paths containing literal '\n' are unsupported). */
+ZakoStatus zako_portal_open_file(
+    ZakoApp *app,
+    const ZakoFileDialogConfig *config,
+    ZakoOwnedBytes *out_paths_utf8
+);
+ZakoStatus zako_portal_save_file(
+    ZakoApp *app,
+    const ZakoFileDialogConfig *config,
+    ZakoOwnedBytes *out_path_utf8
+);
+ZakoStatus zako_portal_open_uri(ZakoApp *app, const ZakoStr *uri);
+ZakoStatus zako_portal_show_notification(ZakoApp *app, const ZakoNotificationConfig *config);
+ZakoStatus zako_portal_remove_notification(ZakoApp *app, const ZakoStr *id);
 
 #ifdef __cplusplus
 }

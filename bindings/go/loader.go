@@ -10,8 +10,9 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// Open loads libzakochan.so, resolves all 64 frozen C ABI v0 symbols,
-// and verifies that zako_abi_version() matches ABIVersion (0).
+// Open loads libzakochan.so, resolves all 70 C ABI v0 symbols (64 frozen core +
+// 5 additive M2 Portal + 1 additive M2 Clipboard format probe symbols), and
+// verifies that zako_abi_version() matches ABIVersion (0).
 //
 // When path is empty, Open probes in order:
 //  1. $ZAKOCHAN_LIB (if non-empty)

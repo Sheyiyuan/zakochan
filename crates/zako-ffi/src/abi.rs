@@ -98,6 +98,45 @@ pub const ZAKO_TEXT_INPUT_NO_INPUT_METHOD: u32 = 1 << 1;
 pub const ZAKO_TEXT_INPUT_MULTILINE: u32 = 1 << 2;
 pub const ZAKO_TEXT_INPUT_SECURE: u32 = 1 << 3;
 
+/* ZakoTextKeyboardKind (aligned with mygo/internal/platform.KeyboardKind) */
+pub const ZAKO_TEXT_KEYBOARD_DEFAULT: u8 = 0;
+pub const ZAKO_TEXT_KEYBOARD_EMAIL: u8 = 1;
+pub const ZAKO_TEXT_KEYBOARD_NUMBER: u8 = 2;
+pub const ZAKO_TEXT_KEYBOARD_DECIMAL: u8 = 3;
+pub const ZAKO_TEXT_KEYBOARD_PHONE: u8 = 4;
+pub const ZAKO_TEXT_KEYBOARD_URL: u8 = 5;
+pub const ZAKO_TEXT_KEYBOARD_SEARCH: u8 = 6;
+pub const ZAKO_TEXT_KEYBOARD_ASCII: u8 = 7;
+
+/* ZakoReturnKeyKind (aligned with mygo/internal/platform.ReturnKeyKind) */
+pub const ZAKO_RETURN_KEY_DEFAULT: u8 = 0;
+pub const ZAKO_RETURN_KEY_DONE: u8 = 1;
+pub const ZAKO_RETURN_KEY_GO: u8 = 2;
+pub const ZAKO_RETURN_KEY_NEXT: u8 = 3;
+pub const ZAKO_RETURN_KEY_SEARCH: u8 = 4;
+pub const ZAKO_RETURN_KEY_SEND: u8 = 5;
+
+/* ZakoCapitalizeKind (aligned with mygo/internal/platform.CapitalizeKind) */
+pub const ZAKO_CAPITALIZE_DEFAULT: u8 = 0;
+pub const ZAKO_CAPITALIZE_NONE: u8 = 1;
+pub const ZAKO_CAPITALIZE_WORDS: u8 = 2;
+pub const ZAKO_CAPITALIZE_SENTENCES: u8 = 3;
+pub const ZAKO_CAPITALIZE_CHARACTERS: u8 = 4;
+
+/* ZakoAutocorrectKind (aligned with mygo/internal/platform.AutocorrectKind) */
+pub const ZAKO_AUTOCORRECT_DEFAULT: u8 = 0;
+pub const ZAKO_AUTOCORRECT_ON: u8 = 1;
+pub const ZAKO_AUTOCORRECT_OFF: u8 = 2;
+
+/* ZakoClipboardFormatMask */
+pub const ZAKO_CLIPBOARD_FORMAT_TEXT: u32 = zako_wayland::CLIPBOARD_FORMAT_TEXT;
+pub const ZAKO_CLIPBOARD_FORMAT_PNG: u32 = zako_wayland::CLIPBOARD_FORMAT_PNG;
+
+/* ZakoFileDialogFlags */
+pub const ZAKO_FILE_DIALOG_MULTIPLE: u32 = 1 << 0;
+pub const ZAKO_FILE_DIALOG_FOLDERS: u32 = 1 << 1;
+pub const ZAKO_FILE_DIALOG_MODAL: u32 = 1 << 2;
+
 /* ZakoModifiers */
 pub const ZAKO_MOD_SHIFT: u8 = 1 << 0;
 pub const ZAKO_MOD_CTRL: u8 = 1 << 1;
@@ -199,6 +238,7 @@ pub const ZAKO_APP_EVENT_QUIT_REQUESTED: u32 = 3;
 pub const ZAKO_APP_EVENT_TERMINATING: u32 = 4;
 pub const ZAKO_APP_EVENT_THEME_CHANGED: u32 = 5;
 pub const ZAKO_APP_EVENT_DISPLAYS_CHANGED: u32 = 6;
+pub const ZAKO_APP_EVENT_OPEN_FILES: u32 = 7;
 pub const ZAKO_APP_EVENT_FLAG_DARK: u32 = 1 << 0;
 
 /* ZakoWindowEventKind */
@@ -658,4 +698,26 @@ pub struct ZakoAppConfig {
     pub flags: u32,
     pub name: ZakoStr,
     pub app_id: ZakoStr,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ZakoFileDialogConfig {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub title: ZakoStr,
+    pub accept_label: ZakoStr,
+    pub directory: ZakoStr,
+    pub default_name: ZakoStr,
+    pub filters_spec: ZakoStr,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ZakoNotificationConfig {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub id: ZakoStr,
+    pub title: ZakoStr,
+    pub body: ZakoStr,
 }

@@ -4,69 +4,28 @@ use smithay_client_toolkit::{
     compositor::{CompositorState, Region},
     shell::{
         WaylandSurface,
-        wlr_layer::{
-            Anchor, KeyboardInteractivity as WlrKeyboard, Layer as WlrLayer, LayerShell,
-            LayerSurface,
-        },
+        wlr_layer::LayerSurface,
         xdg::{
-            XdgShell,
+            popup::Popup,
             window::{Window as XdgWindow, WindowDecorations},
         },
     },
-    shm::Shm,
 };
-use wayland_client::{
-    QueueHandle,
-    protocol::{wl_output, wl_surface},
-};
-use wayland_protocols::wp::{
-    fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-    viewporter::client::wp_viewporter::WpViewporter,
-};
+use wayland_client::protocol::{wl_output, wl_surface};
 use zako_core::{CursorShape, InputRegion, KeyboardInteractivity, Layer, Rect, Size};
 
 use crate::{
-    PendingEvent, SurfaceEventData, WaylandError, WindowCreateParams, WindowEvent, anchor_flags,
+    PendingEvent, SurfaceEventData, WaylandError, WindowCreateParams, WindowEvent,
+    input::step_touch_cancel,
     layer_geometry::{compute_layer_anchors_and_margins, layer_global_origin_from_margins},
     output::{collect_output_entries, resolve_target_output},
+    popup::{PopupWindowState, build_flyout_window, resolve_popup_parent},
     state::WaylandState,
     surface::ShmSurfaceState,
     win_flags,
 };
-
-pub fn to_wlr_layer(layer: Layer) -> WlrLayer {
-    match layer {
-        Layer::Background => WlrLayer::Background,
-        Layer::Bottom => WlrLayer::Bottom,
-        Layer::Top => WlrLayer::Top,
-        Layer::Overlay => WlrLayer::Overlay,
-    }
-}
-
-pub fn to_wlr_keyboard(kb: KeyboardInteractivity) -> WlrKeyboard {
-    match kb {
-        KeyboardInteractivity::None => WlrKeyboard::None,
-        KeyboardInteractivity::Exclusive => WlrKeyboard::Exclusive,
-        KeyboardInteractivity::OnDemand => WlrKeyboard::OnDemand,
-    }
-}
-
-pub fn to_wlr_anchors(bits: u32) -> Anchor {
-    let mut a = Anchor::empty();
-    if (bits & anchor_flags::TOP) != 0 {
-        a |= Anchor::TOP;
-    }
-    if (bits & anchor_flags::BOTTOM) != 0 {
-        a |= Anchor::BOTTOM;
-    }
-    if (bits & anchor_flags::LEFT) != 0 {
-        a |= Anchor::LEFT;
-    }
-    if (bits & anchor_flags::RIGHT) != 0 {
-        a |= Anchor::RIGHT;
-    }
-    a
-}
+pub use crate::window_map::{apply_xdg_size_hints, to_wlr_anchors, to_wlr_keyboard, to_wlr_layer};
+use zako_core::input::PointerKind;
 
 /// Role-specific state for a `zwlr_layer_shell_v1` window.
 pub struct LayerWindowState {
@@ -103,11 +62,15 @@ pub struct XdgWindowState {
     pub resizable: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    pub activated: bool,
+    pub requested_maximized: bool,
+    pub requested_fullscreen: bool,
 }
 
 pub enum WindowRole {
     Layer(Box<LayerWindowState>),
     Xdg(Box<XdgWindowState>),
+    Popup(Box<PopupWindowState>),
 }
 
 /// A managed Wayland window (either `zwlr_layer_shell_v1` or `xdg_toplevel`).
@@ -130,6 +93,7 @@ impl ManagedWindow {
         match &self.role {
             WindowRole::Layer(l) => l.layer_surface.as_ref().map(WaylandSurface::wl_surface),
             WindowRole::Xdg(x) => x.window.as_ref().map(WaylandSurface::wl_surface),
+            WindowRole::Popup(p) => p.popup.as_ref().map(Popup::wl_surface),
         }
     }
 
@@ -191,151 +155,14 @@ impl ManagedWindow {
             }
             WindowRole::Xdg(x) => {
                 x.window = None;
+                x.activated = false;
+                x.maximized = false;
+                x.fullscreen = false;
+            }
+            WindowRole::Popup(p) => {
+                p.popup = None;
             }
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn map_layer_surface(
-        &mut self,
-        compositor: &CompositorState,
-        layer_shell: &LayerShell,
-        shm: &Shm,
-        viewporter: Option<&WpViewporter>,
-        fractional_scale_mgr: Option<&WpFractionalScaleManagerV1>,
-        qh: &QueueHandle<WaylandState>,
-    ) -> Result<(), WaylandError> {
-        let WindowRole::Layer(l) = &mut self.role else {
-            return Err(WaylandError::Unsupported("not a layer window".into()));
-        };
-        self.surface.detach_protocols();
-        l.layer_surface = None;
-
-        let wl_surface = compositor.create_surface(qh);
-        if let Err(err) = self.surface.attach_protocols(
-            self.id,
-            &wl_surface,
-            shm,
-            viewporter,
-            fractional_scale_mgr,
-            qh,
-        ) {
-            wl_surface.destroy();
-            return Err(err);
-        }
-        if self.ever_mapped {
-            self.needs_renew_on_map = true;
-        } else {
-            self.ever_mapped = true;
-        }
-
-        let ns = if l.namespace.is_empty() {
-            None
-        } else {
-            Some(l.namespace.as_str())
-        };
-        let layer_surf = layer_shell.create_layer_surface(
-            qh,
-            wl_surface,
-            to_wlr_layer(l.layer),
-            ns,
-            l.output.as_ref(),
-        );
-        layer_surf.set_anchor(to_wlr_anchors(l.anchors));
-        layer_surf.set_exclusive_zone(l.exclusive_zone);
-        layer_surf.set_margin(l.margins[0], l.margins[1], l.margins[2], l.margins[3]);
-        let req_w = self.bounds.width.max(0) as u32;
-        let req_h = self.bounds.height.max(0) as u32;
-        layer_surf.set_size(req_w, req_h);
-        layer_surf.set_keyboard_interactivity(to_wlr_keyboard(l.active_keyboard));
-
-        l.layer_surface = Some(layer_surf);
-        self.apply_input_region(compositor);
-        if let WindowRole::Layer(l) = &self.role
-            && let Some(ls) = &l.layer_surface
-        {
-            ls.commit();
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn map_xdg_surface(
-        &mut self,
-        compositor: &CompositorState,
-        xdg_shell: &XdgShell,
-        shm: &Shm,
-        viewporter: Option<&WpViewporter>,
-        fractional_scale_mgr: Option<&WpFractionalScaleManagerV1>,
-        qh: &QueueHandle<WaylandState>,
-    ) -> Result<(), WaylandError> {
-        let WindowRole::Xdg(x) = &mut self.role else {
-            return Err(WaylandError::Unsupported("not an xdg window".into()));
-        };
-        self.surface.detach_protocols();
-        x.window = None;
-
-        let wl_surface = compositor.create_surface(qh);
-        if let Err(err) = self.surface.attach_protocols(
-            self.id,
-            &wl_surface,
-            shm,
-            viewporter,
-            fractional_scale_mgr,
-            qh,
-        ) {
-            wl_surface.destroy();
-            return Err(err);
-        }
-        if self.ever_mapped {
-            self.needs_renew_on_map = true;
-        } else {
-            self.ever_mapped = true;
-        }
-
-        let win = xdg_shell.create_window(wl_surface, x.decorations, qh);
-        if !x.title.is_empty() {
-            win.set_title(&x.title);
-        }
-        if !x.app_id.is_empty() {
-            win.set_app_id(&x.app_id);
-        }
-        apply_xdg_size_hints(&win, x.min_size, x.max_size, x.resizable, self.bounds);
-        if x.maximized {
-            win.set_maximized();
-        }
-        if x.fullscreen {
-            win.set_fullscreen(None);
-        }
-        x.window = Some(win);
-        self.apply_input_region(compositor);
-        if let WindowRole::Xdg(x) = &self.role
-            && let Some(w) = &x.window
-        {
-            w.commit();
-        }
-        Ok(())
-    }
-}
-
-pub fn apply_xdg_size_hints(
-    win: &XdgWindow,
-    min_size: Size,
-    max_size: Size,
-    resizable: bool,
-    bounds: Rect,
-) {
-    if !resizable && bounds.width > 0 && bounds.height > 0 {
-        let sz = (bounds.width as u32, bounds.height as u32);
-        win.set_min_size(Some(sz));
-        win.set_max_size(Some(sz));
-    } else {
-        let min = (min_size.width > 0 || min_size.height > 0)
-            .then_some((min_size.width, min_size.height));
-        let max = (max_size.width > 0 || max_size.height > 0)
-            .then_some((max_size.width, max_size.height));
-        win.set_min_size(min);
-        win.set_max_size(max);
     }
 }
 
@@ -345,7 +172,9 @@ impl WaylandState {
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.saturating_add(1);
 
-        let win = if let Some(layer_cfg) = params.layer {
+        let win = if let Some(flyout) = params.flyout.clone() {
+            build_flyout_window(self, id, flyout, &params, &entries)?
+        } else if let Some(layer_cfg) = params.layer {
             if self.layer_shell.is_none() {
                 return Err(WaylandError::Unsupported(
                     "compositor does not support zwlr_layer_shell_v1".into(),
@@ -454,7 +283,7 @@ impl WaylandState {
             let logical_h = params.bounds.height.max(1) as u32;
             let frameless = (params.flags & win_flags::FRAMELESS) != 0;
             let decorations = if frameless {
-                WindowDecorations::None
+                WindowDecorations::RequestClient
             } else {
                 WindowDecorations::RequestServer
             };
@@ -487,8 +316,11 @@ impl WaylandState {
                     min_size: params.min_size,
                     max_size: params.max_size,
                     resizable,
-                    maximized,
-                    fullscreen,
+                    maximized: false,
+                    fullscreen: false,
+                    activated: false,
+                    requested_maximized: maximized,
+                    requested_fullscreen: fullscreen,
                 })),
             }
         };
@@ -497,15 +329,51 @@ impl WaylandState {
         Ok(id)
     }
 
-    pub fn destroy_window(&mut self, window_id: u64) -> Result<(), WaylandError> {
+    /// Prepare a layer surface for `wl_surface` reconstruction by unmapping
+    /// descendant popups in post-order and detaching active IME state.
+    pub fn prepare_layer_remap(&mut self, window_id: u64) {
+        for child_id in self.collect_descendant_popups_postorder(window_id) {
+            self.hide_single_window(child_id);
+        }
+        self.cleanup_ime_for_window(window_id, false);
+    }
+
+    /// Unmap every managed window during runtime teardown, destroying all
+    /// `xdg_popup` surfaces in post-order (deepest child first) before parents.
+    pub fn unmap_all_windows_ordered(&mut self) {
+        for popup_id in self.collect_all_popups_postorder() {
+            if let Some(mut w) = self.windows.remove(&popup_id) {
+                w.surface.clear_pending_frame();
+                w.unmap_surface();
+            }
+        }
+        let rest: Vec<_> = self.windows.drain().map(|(_, w)| w).collect();
+        for mut w in rest {
+            w.surface.clear_pending_frame();
+            w.unmap_surface();
+        }
+    }
+
+    fn destroy_single_window(&mut self, window_id: u64, emit_closed: bool) {
+        self.cleanup_ime_for_window(window_id, true);
         let Some(mut win) = self.windows.remove(&window_id) else {
-            return Err(WaylandError::NotFound);
+            return;
         };
         if self.focused_window_id == Some(window_id) {
             self.focused_window_id = None;
         }
+        if self.keyboard_focus_window_id == Some(window_id) {
+            self.keyboard_focus_window_id = None;
+        }
         if self.pointer_window_id == Some(window_id) {
             self.pointer_window_id = None;
+            if self.pointer_left_pressed {
+                self.pointer_left_pressed = false;
+                self.finish_all_layer_drags();
+            }
+        }
+        if self.active_touch.is_some_and(|t| t.window_id == window_id) {
+            self.active_touch = None;
         }
         if self.current_cursor_shape.is_some_and(|(id, _)| id == window_id) {
             self.current_cursor_shape = None;
@@ -520,6 +388,22 @@ impl WaylandState {
                     if *id == window_id
             )
         });
+        if emit_closed {
+            self.push_event(PendingEvent::Window {
+                window_id,
+                event: WindowEvent::Closed,
+            });
+        }
+    }
+
+    pub fn destroy_window(&mut self, window_id: u64) -> Result<(), WaylandError> {
+        if !self.windows.contains_key(&window_id) {
+            return Err(WaylandError::NotFound);
+        }
+        for child_id in self.collect_descendant_popups_postorder(window_id) {
+            self.destroy_single_window(child_id, true);
+        }
+        self.destroy_single_window(window_id, false);
         let _ = self.conn.flush();
         Ok(())
     }
@@ -534,14 +418,33 @@ impl WaylandState {
 
         let parent_id = self.windows.get(&window_id).and_then(|win| match &win.role {
             WindowRole::Xdg(x) => x.parent_window_id,
+            WindowRole::Popup(p) => p.flyout.parent_window_id,
             WindowRole::Layer(_) => None,
         });
         let parent_xdg = parent_id.and_then(|pid| {
             self.windows.get(&pid).and_then(|pw| match &pw.role {
                 WindowRole::Xdg(px) => px.window.clone(),
-                WindowRole::Layer(_) => None,
+                WindowRole::Layer(_) | WindowRole::Popup(_) => None,
             })
         });
+        let (popup_parent, needs_popup_grab) = match self.windows.get(&window_id).map(|w| &w.role) {
+            Some(WindowRole::Popup(p)) if p.popup.is_none() => {
+                let pid = p
+                    .flyout
+                    .parent_window_id
+                    .ok_or_else(|| WaylandError::InvalidArg("popup missing parent".into()))?;
+                let resolved = resolve_popup_parent(self, pid).ok_or_else(|| {
+                    WaylandError::Unsupported("flyout parent window is not mapped".into())
+                })?;
+                (Some(resolved), p.flyout.popover)
+            }
+            _ => (None, false),
+        };
+        let popup_grab = if needs_popup_grab {
+            self.take_fresh_popup_grab()
+        } else {
+            None
+        };
 
         let was_visible;
         {
@@ -549,8 +452,6 @@ impl WaylandState {
                 return Err(WaylandError::NotFound);
             };
             was_visible = win.visible;
-            win.visible = true;
-            win.surface.occluded = false;
 
             match &mut win.role {
                 WindowRole::Layer(l) => {
@@ -600,7 +501,32 @@ impl WaylandState {
                         }
                     }
                 }
+                WindowRole::Popup(p) => {
+                    if p.popup.is_none() {
+                        let Some(xdg_shell) = self.xdg_shell.as_ref() else {
+                            return Err(WaylandError::Unsupported("xdg shell unavailable".into()));
+                        };
+                        let Some(parent) = popup_parent.as_ref() else {
+                            return Err(WaylandError::Unsupported(
+                                "flyout parent window is not mapped".into(),
+                            ));
+                        };
+                        win.map_popup_surface(
+                            &self.compositor_state,
+                            xdg_shell,
+                            &self.shm,
+                            viewporter.as_ref(),
+                            frac_mgr.as_ref(),
+                            parent,
+                            popup_grab.as_ref().map(|(s, ser)| (s, *ser)),
+                            &self.qh,
+                        )?;
+                    }
+                }
             }
+
+            win.visible = true;
+            win.surface.occluded = false;
 
             if !inactive
                 && let Some(token) = self.activation_token.take()
@@ -625,24 +551,48 @@ impl WaylandState {
         Ok(())
     }
 
-    pub fn hide_window(&mut self, window_id: u64) -> Result<(), WaylandError> {
+    fn hide_single_window(&mut self, window_id: u64) {
+        self.cleanup_ime_for_window(window_id, false);
+        if self.active_touch.is_some_and(|t| t.window_id == window_id)
+            && let Some(ev) = step_touch_cancel(&mut self.active_touch, self.modifiers)
+        {
+            self.push_event(ev);
+        }
+        if self.pointer_window_id == Some(window_id) {
+            if self.pointer_left_pressed {
+                let (x, y) = self.last_pointer_pos;
+                self.pointer_left_pressed = false;
+                self.finish_all_layer_drags();
+                self.push_event(PendingEvent::Surface {
+                    window_id,
+                    event: SurfaceEventData::PointerCancel {
+                        x,
+                        y,
+                        mods: self.modifiers,
+                        pointer_kind: PointerKind::Mouse,
+                        time_seconds: 0.0,
+                    },
+                });
+            }
+            self.pointer_window_id = None;
+        }
+        if self.focused_window_id == Some(window_id) {
+            self.focused_window_id = None;
+        }
+        if self.keyboard_focus_window_id == Some(window_id) {
+            self.keyboard_focus_window_id = None;
+        }
+        if self.current_cursor_shape.is_some_and(|(id, _)| id == window_id) {
+            self.current_cursor_shape = None;
+        }
         let Some(win) = self.windows.get_mut(&window_id) else {
-            return Err(WaylandError::NotFound);
+            return;
         };
         let was_visible = win.visible;
         let was_focused = win.focused;
         win.visible = false;
         win.focused = false;
         win.surface.occluded = true;
-        if self.focused_window_id == Some(window_id) {
-            self.focused_window_id = None;
-        }
-        if self.pointer_window_id == Some(window_id) {
-            self.pointer_window_id = None;
-        }
-        if self.current_cursor_shape.is_some_and(|(id, _)| id == window_id) {
-            self.current_cursor_shape = None;
-        }
         win.surface.clear_pending_frame();
         win.unmap_surface();
         if was_focused {
@@ -661,6 +611,16 @@ impl WaylandState {
                 event: SurfaceEventData::Hidden,
             });
         }
+    }
+
+    pub fn hide_window(&mut self, window_id: u64) -> Result<(), WaylandError> {
+        if !self.windows.contains_key(&window_id) {
+            return Err(WaylandError::NotFound);
+        }
+        for child_id in self.collect_descendant_popups_postorder(window_id) {
+            self.hide_single_window(child_id);
+        }
+        self.hide_single_window(window_id);
         let _ = self.conn.flush();
         Ok(())
     }

@@ -4,6 +4,7 @@
 use smithay_client_toolkit::shell::{
     WaylandSurface,
     wlr_layer::{Anchor, KeyboardInteractivity as WlrKeyboard, SurfaceKind},
+    xdg::XdgPositioner,
 };
 use wayland_client::Proxy;
 use wayland_protocols::xdg::shell::client::xdg_toplevel;
@@ -14,8 +15,10 @@ use zako_core::{
 
 use crate::{
     PendingEvent, ResizeEdge, SurfaceEventData, WaylandError, WindowEvent, anchor_flags,
+    ime::effective_layer_for_ime,
     layer_geometry::compute_layer_anchors_and_margins,
     output::{collect_output_entries, resolve_target_output},
+    popup::compute_positioner_spec,
     state::{DragSyncCallback, WaylandState},
     window::{WindowRole, apply_xdg_size_hints, to_wlr_anchors, to_wlr_keyboard, to_wlr_layer},
 };
@@ -43,6 +46,35 @@ impl WaylandState {
             .as_ref()
             .and_then(|g| g.get().ok())
             .cloned();
+
+        let needs_layer_remap = self.windows.get(&window_id).is_some_and(|win| {
+            if let WindowRole::Layer(l) = &win.role
+                && l.layer_surface.is_some()
+            {
+                let req_w = if bounds.width > 0 {
+                    bounds.width
+                } else {
+                    win.bounds.width.max(1)
+                };
+                let req_h = if bounds.height > 0 {
+                    bounds.height
+                } else {
+                    win.bounds.height.max(1)
+                };
+                let center = (
+                    bounds.x.saturating_add(req_w / 2),
+                    bounds.y.saturating_add(req_h / 2),
+                );
+                let target_out =
+                    resolve_target_output(&entries, None, Some(center)).map(|e| e.output.clone());
+                target_out.is_some() && l.output != target_out
+            } else {
+                false
+            }
+        });
+        if needs_layer_remap {
+            self.prepare_layer_remap(window_id);
+        }
 
         let (moved, resized, new_bounds, new_metrics);
         {
@@ -123,6 +155,27 @@ impl WaylandState {
                     if let Some(w) = &x.window {
                         apply_xdg_size_hints(w, x.min_size, x.max_size, x.resizable, win.bounds);
                         w.commit();
+                    }
+                }
+                WindowRole::Popup(p) => {
+                    win.bounds = Rect::new(old_bounds.x, old_bounds.y, req_w, req_h);
+                    win.surface.logical_width = req_w as u32;
+                    win.surface.logical_height = req_h as u32;
+                    if let Some(pop) = &p.popup
+                        && pop.xdg_popup().version() >= 3
+                        && let Some(xdg_shell) = self.xdg_shell.as_ref()
+                        && let Ok(positioner) = XdgPositioner::new(xdg_shell)
+                    {
+                        let spec = compute_positioner_spec(
+                            (req_w, req_h),
+                            p.flyout.anchor,
+                            p.flyout.side,
+                            p.flyout.align,
+                            p.flyout.gap,
+                        );
+                        spec.apply(&positioner);
+                        p.reposition_token = p.reposition_token.wrapping_add(1);
+                        pop.reposition(&positioner, p.reposition_token);
                     }
                 }
             }
@@ -275,6 +328,29 @@ impl WaylandState {
             .and_then(|g| g.get().ok())
             .cloned();
 
+        let needs_v1_remap = self.windows.get(&window_id).is_some_and(|win| {
+            if let WindowRole::Layer(l) = &win.role {
+                let target_layer = if always_on_top {
+                    l.preferred_top_layer
+                } else {
+                    Layer::Bottom
+                };
+                if l.layer == target_layer {
+                    return false;
+                }
+                let can_set_live = l.layer_surface.as_ref().is_some_and(|ls| {
+                    matches!(ls.kind(), SurfaceKind::Wlr(wlr) if wlr.version() >= 2)
+                });
+                !can_set_live && l.layer_surface.is_some()
+            } else {
+                false
+            }
+        });
+        if needs_v1_remap {
+            self.prepare_layer_remap(window_id);
+        }
+
+        let ime_active_for_win = self.ime.enabled_window_id == Some(window_id);
         let Some(win) = self.windows.get_mut(&window_id) else {
             return Err(WaylandError::NotFound);
         };
@@ -293,8 +369,15 @@ impl WaylandState {
                     matches!(ls.kind(), SurfaceKind::Wlr(wlr) if wlr.version() >= 2)
                 });
                 if can_set_live {
+                    let eff_layer =
+                        effective_layer_for_ime(target_layer, ime_active_for_win, true);
+                    if target_layer == Layer::Overlay && eff_layer == Layer::Top {
+                        self.ime.lowered_overlay_window = Some(window_id);
+                    } else if self.ime.lowered_overlay_window == Some(window_id) {
+                        self.ime.lowered_overlay_window = None;
+                    }
                     if let Some(ls) = &l.layer_surface {
-                        ls.set_layer(to_wlr_layer(target_layer));
+                        ls.set_layer(to_wlr_layer(eff_layer));
                     }
                     win.apply_input_region(&self.compositor_state);
                     if let WindowRole::Layer(l) = &win.role
@@ -305,6 +388,9 @@ impl WaylandState {
                 } else if l.layer_surface.is_some()
                     && let Some(layer_shell) = self.layer_shell.as_ref()
                 {
+                    if self.ime.lowered_overlay_window == Some(window_id) {
+                        self.ime.lowered_overlay_window = None;
+                    }
                     win.map_layer_surface(
                         &self.compositor_state,
                         layer_shell,
@@ -317,8 +403,8 @@ impl WaylandState {
                 let _ = self.conn.flush();
                 Ok(())
             }
-            WindowRole::Xdg(_) => Err(WaylandError::Unsupported(
-                "xdg_toplevel does not support always_on_top on Wayland".into(),
+            WindowRole::Xdg(_) | WindowRole::Popup(_) => Err(WaylandError::Unsupported(
+                "xdg surface does not support always_on_top on Wayland".into(),
             )),
         }
     }
@@ -369,8 +455,8 @@ impl WaylandState {
                 }
                 Ok(())
             }
-            WindowRole::Layer(_) => Err(WaylandError::Unsupported(
-                "layer surface cannot be minimized".into(),
+            WindowRole::Layer(_) | WindowRole::Popup(_) => Err(WaylandError::Unsupported(
+                "only xdg_toplevel windows can be minimized".into(),
             )),
         }
     }
@@ -385,7 +471,7 @@ impl WaylandState {
         };
         match &mut win.role {
             WindowRole::Xdg(x) => {
-                x.maximized = maximized;
+                x.requested_maximized = maximized;
                 if let Some(w) = &x.window {
                     if maximized {
                         w.set_maximized();
@@ -396,8 +482,8 @@ impl WaylandState {
                 }
                 Ok(())
             }
-            WindowRole::Layer(_) => Err(WaylandError::Unsupported(
-                "layer surface cannot be maximized".into(),
+            WindowRole::Layer(_) | WindowRole::Popup(_) => Err(WaylandError::Unsupported(
+                "only xdg_toplevel windows can be maximized".into(),
             )),
         }
     }
@@ -412,7 +498,7 @@ impl WaylandState {
         };
         match &mut win.role {
             WindowRole::Xdg(x) => {
-                x.fullscreen = fullscreen;
+                x.requested_fullscreen = fullscreen;
                 if let Some(w) = &x.window {
                     if fullscreen {
                         w.set_fullscreen(None);
@@ -423,8 +509,8 @@ impl WaylandState {
                 }
                 Ok(())
             }
-            WindowRole::Layer(_) => Err(WaylandError::Unsupported(
-                "layer surface does not support xdg fullscreen".into(),
+            WindowRole::Layer(_) | WindowRole::Popup(_) => Err(WaylandError::Unsupported(
+                "only xdg_toplevel windows support xdg fullscreen".into(),
             )),
         }
     }
@@ -474,6 +560,9 @@ impl WaylandState {
                 l.drag_gen = l.drag_gen.wrapping_add(1);
                 Ok(())
             }
+            WindowRole::Popup(_) => Err(WaylandError::Unsupported(
+                "popup surfaces cannot be interactively dragged".into(),
+            )),
         }
     }
 
@@ -500,7 +589,7 @@ impl WaylandState {
                 let _ = self.conn.flush();
                 Ok(())
             }
-            WindowRole::Layer(_) => Err(WaylandError::Unsupported(
+            WindowRole::Layer(_) | WindowRole::Popup(_) => Err(WaylandError::Unsupported(
                 "interactive resize is only supported on xdg_toplevel windows".into(),
             )),
         }
@@ -578,6 +667,7 @@ impl WaylandState {
             .and_then(|g| g.get().ok())
             .cloned();
 
+        let mut remap_needed = false;
         let moved_bounds;
         {
             let Some(win) = self.windows.get_mut(&window_id) else {
@@ -661,21 +751,28 @@ impl WaylandState {
                         win.bounds.y = entry.display.bounds.y.saturating_add(y);
                         win.surface.refresh_hz = entry.display.refresh_hz;
                         win.surface.fractional_scale = Some(entry.display.scale_factor);
-                        if let Some(layer_shell) = self.layer_shell.as_ref() {
-                            let _ = win.map_layer_surface(
-                                &self.compositor_state,
-                                layer_shell,
-                                &self.shm,
-                                viewporter.as_ref(),
-                                frac_mgr.as_ref(),
-                                &self.qh,
-                            );
-                        }
+                        remap_needed = true;
                         moved_bounds = Some(win.bounds);
                     } else {
                         moved_bounds = None;
                     }
                 }
+            }
+        }
+
+        if remap_needed {
+            self.prepare_layer_remap(window_id);
+            if let Some(layer_shell) = self.layer_shell.as_ref()
+                && let Some(win) = self.windows.get_mut(&window_id)
+            {
+                let _ = win.map_layer_surface(
+                    &self.compositor_state,
+                    layer_shell,
+                    &self.shm,
+                    viewporter.as_ref(),
+                    frac_mgr.as_ref(),
+                    &self.qh,
+                );
             }
         }
 

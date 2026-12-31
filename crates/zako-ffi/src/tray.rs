@@ -4,8 +4,9 @@ use zako_wayland::{PixelFormat, TrayCreateParams};
 
 use crate::abi::*;
 use crate::{
-    ZakoApp, check_main_thread, check_out_ptr, ffi_catch_status, map_wayland_err, read_aligned_ptr,
-    read_sized_struct, read_zako_str, with_runtime, with_runtime_mut, write_aligned_out,
+    MAX_CLIPBOARD_WRITE_BYTES, ZakoApp, check_out_ptr, ffi_catch_status, map_wayland_err,
+    read_aligned_ptr, read_sized_struct, read_zako_str, read_zako_str_allow_nul, with_runtime,
+    with_runtime_mut, write_aligned_out, zero_out_ptr,
 };
 
 #[unsafe(no_mangle)]
@@ -222,19 +223,21 @@ pub unsafe extern "C" fn zako_clipboard_write_text(
     app: *mut ZakoApp,
     text: *const ZakoStr,
 ) -> ZakoStatus {
-    ffi_catch_status(|| {
-        if let Err(code) = unsafe { check_main_thread(app) } {
-            return code;
-        }
-        let raw = match unsafe { read_aligned_ptr(text) } {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-        if let Err(code) = unsafe { read_zako_str(raw) } {
-            return code;
-        }
-        ZAKO_ERR_NOT_IMPLEMENTED
-    })
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            let raw = match read_aligned_ptr(text) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
+            let s = match read_zako_str_allow_nul(raw, MAX_CLIPBOARD_WRITE_BYTES) {
+                Ok(s) => s,
+                Err(code) => return code,
+            };
+            rt.clipboard_write_text(s)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -242,19 +245,25 @@ pub unsafe extern "C" fn zako_clipboard_write_png(
     app: *mut ZakoApp,
     png: *const ZakoBytes,
 ) -> ZakoStatus {
-    ffi_catch_status(|| {
-        if let Err(code) = unsafe { check_main_thread(app) } {
-            return code;
-        }
-        let raw = match unsafe { read_aligned_ptr(png) } {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
-        if raw.len > 0 && (raw.ptr.is_null() || raw.len > isize::MAX as usize) {
-            return ZAKO_ERR_INVALID_ARG;
-        }
-        ZAKO_ERR_NOT_IMPLEMENTED
-    })
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            let raw = match read_aligned_ptr(png) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
+            let bytes = if raw.len == 0 {
+                Vec::new()
+            } else {
+                if raw.ptr.is_null() || raw.len > MAX_CLIPBOARD_WRITE_BYTES {
+                    return ZAKO_ERR_INVALID_ARG;
+                }
+                std::slice::from_raw_parts(raw.ptr, raw.len).to_vec()
+            };
+            rt.clipboard_write_png(bytes)
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -263,13 +272,18 @@ pub unsafe extern "C" fn zako_clipboard_read_text(
     out_utf8: *mut ZakoOwnedBytes,
 ) -> ZakoStatus {
     ffi_catch_status(|| {
-        if let Err(code) = unsafe { check_main_thread(app) } {
+        if let Err(code) = unsafe { zero_out_ptr(out_utf8) } {
             return code;
         }
-        if let Err(code) = check_out_ptr(out_utf8) {
-            return code;
+        unsafe {
+            with_runtime(app, |rt| match rt.clipboard_read_text() {
+                Ok(bytes) => match write_aligned_out(out_utf8, ZakoOwnedBytes::from_vec(bytes)) {
+                    Ok(()) => ZAKO_OK,
+                    Err(code) => code,
+                },
+                Err(err) => map_wayland_err(err),
+            })
         }
-        ZAKO_ERR_NOT_IMPLEMENTED
     })
 }
 
@@ -279,22 +293,48 @@ pub unsafe extern "C" fn zako_clipboard_read_png(
     out_png: *mut ZakoOwnedBytes,
 ) -> ZakoStatus {
     ffi_catch_status(|| {
-        if let Err(code) = unsafe { check_main_thread(app) } {
+        if let Err(code) = unsafe { zero_out_ptr(out_png) } {
             return code;
         }
-        if let Err(code) = check_out_ptr(out_png) {
+        unsafe {
+            with_runtime(app, |rt| match rt.clipboard_read_png() {
+                Ok(bytes) => match write_aligned_out(out_png, ZakoOwnedBytes::from_vec(bytes)) {
+                    Ok(()) => ZAKO_OK,
+                    Err(code) => code,
+                },
+                Err(err) => map_wayland_err(err),
+            })
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zako_clipboard_formats(
+    app: *mut ZakoApp,
+    out_mask: *mut u32,
+) -> ZakoStatus {
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { zero_out_ptr(out_mask) } {
             return code;
         }
-        ZAKO_ERR_NOT_IMPLEMENTED
+        unsafe {
+            with_runtime(app, |rt| {
+                match write_aligned_out(out_mask, rt.clipboard_formats()) {
+                    Ok(()) => ZAKO_OK,
+                    Err(code) => code,
+                }
+            })
+        }
     })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zako_clipboard_clear(app: *mut ZakoApp) -> ZakoStatus {
-    ffi_catch_status(|| {
-        if let Err(code) = unsafe { check_main_thread(app) } {
-            return code;
-        }
-        ZAKO_ERR_NOT_IMPLEMENTED
-    })
+    unsafe {
+        with_runtime_mut(app, |rt| {
+            rt.clipboard_clear()
+                .map(|()| ZAKO_OK)
+                .unwrap_or_else(map_wayland_err)
+        })
+    }
 }

@@ -14,10 +14,11 @@ const (
 	defaultLibName = "libzakochan.so"
 )
 
-// Lib represents a loaded libzakochan.so shared library with all 64 frozen
-// C ABI v0 symbols resolved.
+// Lib represents a loaded libzakochan.so shared library with all 70 C ABI v0
+// symbols resolved (64 frozen core + 5 additive M2 Portal + 1 additive M2
+// Clipboard format probe symbols).
 type Lib struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	handle     uintptr
 	path       string
 	closed     bool
@@ -41,7 +42,8 @@ type symbolEntry struct {
 	dst  *uintptr
 }
 
-// symbols stores the resolved addresses of all 64 frozen C ABI v0 exports.
+// symbols stores the resolved addresses of all 70 C ABI v0 exports
+// (64 frozen core + 5 additive M2 Portal + 1 additive M2 Clipboard format probe).
 type symbols struct {
 	// Library info & memory management (4)
 	abiVersion      uintptr
@@ -114,12 +116,20 @@ type symbols struct {
 	traySetMenuJSON    uintptr
 	traySetIconRGBA    uintptr
 
-	// Clipboard (5)
+	// Clipboard (6)
 	clipboardWriteText uintptr
 	clipboardWritePNG  uintptr
 	clipboardReadText  uintptr
 	clipboardReadPNG   uintptr
+	clipboardFormats   uintptr
 	clipboardClear     uintptr
+
+	// XDG Desktop Portal (5, additive M2)
+	portalOpenFile           uintptr
+	portalSaveFile           uintptr
+	portalOpenURI            uintptr
+	portalShowNotification   uintptr
+	portalRemoveNotification uintptr
 }
 
 func symbolTable(s *symbols) []symbolEntry {
@@ -195,12 +205,20 @@ func symbolTable(s *symbols) []symbolEntry {
 		{"zako_tray_set_menu_json", &s.traySetMenuJSON},
 		{"zako_tray_set_icon_rgba", &s.traySetIconRGBA},
 
-		// Clipboard (5)
+		// Clipboard (6)
 		{"zako_clipboard_write_text", &s.clipboardWriteText},
 		{"zako_clipboard_write_png", &s.clipboardWritePNG},
 		{"zako_clipboard_read_text", &s.clipboardReadText},
 		{"zako_clipboard_read_png", &s.clipboardReadPNG},
+		{"zako_clipboard_formats", &s.clipboardFormats},
 		{"zako_clipboard_clear", &s.clipboardClear},
+
+		// XDG Desktop Portal (5, additive M2)
+		{"zako_portal_open_file", &s.portalOpenFile},
+		{"zako_portal_save_file", &s.portalSaveFile},
+		{"zako_portal_open_uri", &s.portalOpenURI},
+		{"zako_portal_show_notification", &s.portalShowNotification},
+		{"zako_portal_remove_notification", &s.portalRemoveNotification},
 	}
 }
 
@@ -217,8 +235,8 @@ func (l *Lib) ABIVersion() uint32 {
 	if l == nil {
 		return 0
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	if l.closed || l.syms.abiVersion == 0 {
 		return 0
 	}
@@ -231,8 +249,8 @@ func (l *Lib) Features() uint32 {
 	if l == nil {
 		return 0
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	if l.closed || l.syms.buildFeatures == 0 {
 		return 0
 	}
@@ -249,7 +267,12 @@ func (l *Lib) HasFeature(feature uint32) bool {
 }
 
 func (l *Lib) freeBytes(b *OwnedBytes) {
-	if l == nil || l.syms.bytesFree == 0 || b == nil {
+	if l == nil || b == nil {
+		return
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.closed || l.syms.bytesFree == 0 {
 		return
 	}
 	ffiCall(l.syms.bytesFree, uintptr(unsafe.Pointer(b)))
@@ -257,7 +280,12 @@ func (l *Lib) freeBytes(b *OwnedBytes) {
 }
 
 func (l *Lib) freeDisplayList(list *DisplayList) {
-	if l == nil || l.syms.displayListFree == 0 || list == nil {
+	if l == nil || list == nil {
+		return
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.closed || l.syms.displayListFree == 0 {
 		return
 	}
 	ffiCall(l.syms.displayListFree, uintptr(unsafe.Pointer(list)))

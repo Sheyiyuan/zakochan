@@ -40,6 +40,12 @@ func TestABIStructSizesLP64(t *testing.T) {
 		{"TrayEvent", unsafe.Sizeof(TrayEvent{}), 32, unsafe.Alignof(TrayEvent{}), 8},
 		{"AppCallbacks", unsafe.Sizeof(AppCallbacks{}), 48, unsafe.Alignof(AppCallbacks{}), 8},
 		{"AppConfig", unsafe.Sizeof(AppConfig{}), 40, unsafe.Alignof(AppConfig{}), 8},
+		{"FileDialogConfig", unsafe.Sizeof(FileDialogConfig{}), 88, unsafe.Alignof(FileDialogConfig{}), 8},
+		{"NotificationConfig", unsafe.Sizeof(NotificationConfig{}), 56, unsafe.Alignof(NotificationConfig{}), 8},
+	}
+
+	if len(checks) != 24 {
+		t.Fatalf("expected 24 ABI struct layout checks, got %d", len(checks))
 	}
 
 	for _, tc := range checks {
@@ -74,6 +80,18 @@ func TestABIStructSizesLP64(t *testing.T) {
 		{"SurfaceEvent.ScrollPhase", unsafe.Offsetof(SurfaceEvent{}.ScrollPhase), 109},
 		{"AppCallbacks.OnTrayEvent", unsafe.Offsetof(AppCallbacks{}.OnTrayEvent), 40},
 		{"AppConfig.AppID", unsafe.Offsetof(AppConfig{}.AppID), 24},
+		{"FileDialogConfig.StructSize", unsafe.Offsetof(FileDialogConfig{}.StructSize), 0},
+		{"FileDialogConfig.Flags", unsafe.Offsetof(FileDialogConfig{}.Flags), 4},
+		{"FileDialogConfig.Title", unsafe.Offsetof(FileDialogConfig{}.Title), 8},
+		{"FileDialogConfig.AcceptLabel", unsafe.Offsetof(FileDialogConfig{}.AcceptLabel), 24},
+		{"FileDialogConfig.Directory", unsafe.Offsetof(FileDialogConfig{}.Directory), 40},
+		{"FileDialogConfig.DefaultName", unsafe.Offsetof(FileDialogConfig{}.DefaultName), 56},
+		{"FileDialogConfig.FiltersSpec", unsafe.Offsetof(FileDialogConfig{}.FiltersSpec), 72},
+		{"NotificationConfig.StructSize", unsafe.Offsetof(NotificationConfig{}.StructSize), 0},
+		{"NotificationConfig.Flags", unsafe.Offsetof(NotificationConfig{}.Flags), 4},
+		{"NotificationConfig.ID", unsafe.Offsetof(NotificationConfig{}.ID), 8},
+		{"NotificationConfig.Title", unsafe.Offsetof(NotificationConfig{}.Title), 24},
+		{"NotificationConfig.Body", unsafe.Offsetof(NotificationConfig{}.Body), 40},
 	}
 	for _, tc := range offsets {
 		if tc.got != tc.want {
@@ -133,6 +151,19 @@ func TestBytesAndOwnedBytesRoundTrip(t *testing.T) {
 	if (OwnedBytes{}).CopyBytes() != nil || (OwnedBytes{}).String() != "" {
 		t.Fatalf("zero OwnedBytes should return nil/empty")
 	}
+
+	// Overflow length (> math.MaxInt) must safely return empty/nil instead of panicking.
+	b0 := byte('A')
+	hugeLen := ^uintptr(0)
+	if got := (Str{Ptr: &b0, Len: hugeLen}).String(); got != "" {
+		t.Fatalf("huge Str.String() = %q, want empty", got)
+	}
+	if got := (OwnedBytes{Ptr: &b0, Len: hugeLen}).CopyBytes(); got != nil {
+		t.Fatalf("huge OwnedBytes.CopyBytes() = %v, want nil", got)
+	}
+	if got := (OwnedBytes{Ptr: &b0, Len: hugeLen}).String(); got != "" {
+		t.Fatalf("huge OwnedBytes.String() = %q, want empty", got)
+	}
 }
 
 func TestABIConstantsAlignment(t *testing.T) {
@@ -179,6 +210,17 @@ func TestABIConstantsAlignment(t *testing.T) {
 	if TextInputActive != 1<<0 || TextInputNoInputMethod != 1<<1 ||
 		TextInputMultiline != 1<<2 || TextInputSecure != 1<<3 {
 		t.Errorf("unexpected TextInputFlags constants")
+	}
+
+	// ClipboardFormatMask & FileDialogFlags & AppEventOpenFiles (M2 additive)
+	if ClipboardFormatText != 1<<0 || ClipboardFormatPNG != 1<<1 {
+		t.Errorf("unexpected ClipboardFormatMask constants")
+	}
+	if FileDialogMultiple != 1<<0 || FileDialogFolders != 1<<1 || FileDialogModal != 1<<2 {
+		t.Errorf("unexpected FileDialogFlags constants")
+	}
+	if AppEventOpenFiles != 7 {
+		t.Errorf("AppEventOpenFiles = %d, want 7", AppEventOpenFiles)
 	}
 
 	// MouseButton, PointerKind, ScrollPhase

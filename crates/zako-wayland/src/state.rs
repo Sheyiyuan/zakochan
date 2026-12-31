@@ -1,19 +1,22 @@
-//! Central SCTK protocol state and `Dispatch` / handler implementations.
+//! Central SCTK protocol state and handler implementations.
 
 use std::collections::{HashMap, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use calloop::LoopHandle;
 use smithay_client_toolkit::{
     activation::{ActivationHandler, ActivationState, RequestData},
     compositor::{CompositorHandler, CompositorState},
-    delegate_activation, delegate_compositor, delegate_keyboard, delegate_layer, delegate_output,
-    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_simple,
-    delegate_xdg_shell, delegate_xdg_window,
+    data_device_manager::DataDeviceManagerState,
+    delegate_activation, delegate_compositor, delegate_data_device, delegate_keyboard,
+    delegate_layer, delegate_output, delegate_pointer, delegate_primary_selection,
+    delegate_registry, delegate_seat, delegate_shm, delegate_simple, delegate_touch,
+    delegate_xdg_popup, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
+    primary_selection::PrimarySelectionManagerState,
     registry::{ProvidesRegistryState, RegistryState, SimpleGlobal},
     registry_handlers,
-    seat::{Capability, SeatHandler, SeatState},
+    seat::SeatState,
     shell::{
         WaylandSurface,
         wlr_layer::{LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
@@ -25,40 +28,53 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler},
 };
 use wayland_client::{
-    Connection, Dispatch, QueueHandle,
-    protocol::{wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
+    Connection, QueueHandle,
+    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface, wl_touch},
 };
 use wayland_protocols::wp::{
     cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
+        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
         wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
     },
-    fractional_scale::v1::client::{
-        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
-    },
+    fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     relative_pointer::zv1::client::{
         zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
-        zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+        zwp_relative_pointer_v1::ZwpRelativePointerV1,
     },
-    viewporter::client::{
-        wp_viewport::{self, WpViewport},
-        wp_viewporter::WpViewporter,
-    },
+    text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    viewporter::client::wp_viewporter::WpViewporter,
 };
-use zako_core::{
-    CursorShape, Modifiers,
-    geometry::{fractional_scale_from_wp, scale_changed},
-    input::MouseButton,
-};
+use zako_core::{CursorShape, Modifiers, geometry::scale_changed, input::MouseButton};
 
 use crate::{
     AppEvent, PendingEvent, SurfaceEventData, WindowEvent,
+    clipboard::ClipboardState,
+    cursor::FallbackCursorState,
+    ime::ImeState,
     layer_geometry::layer_global_origin_from_margins,
     output::collect_output_entries,
     tray::{TrayChannelMsg, TrayHandle},
     window::{ManagedWindow, WindowRole},
 };
+
+/// Maximum age for an implicit-grab serial passed to `xdg_popup.grab()`.
+pub const POPUP_GRAB_SERIAL_MAX_AGE: Duration = Duration::from_millis(500);
+
+/// Pure helper checking whether an interaction serial is fresh and unconsumed
+/// for `xdg_popup.grab()`.
+pub fn is_popup_grab_serial_fresh(age: Duration, consumed: bool) -> bool {
+    !consumed && age <= POPUP_GRAB_SERIAL_MAX_AGE
+}
+
+/// Latest user interaction serial recorded across pointer, keyboard, and touch
+/// events for safe, single-use `xdg_popup.grab(seat, serial)`.
+#[derive(Debug, Clone)]
+pub struct InteractionSerial {
+    pub seat: wl_seat::WlSeat,
+    pub serial: u32,
+    pub at: Instant,
+    pub consumed: bool,
+}
 
 /// Marker user-data for `wl_display.sync()` barrier used by the fallback layer drag path.
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +92,13 @@ pub struct LastClickState {
     pub clicks: u32,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveTouchState {
+    pub id: i32,
+    pub window_id: u64,
+    pub pos: (f64, f64),
+}
+
 /// All mutable main-thread Wayland protocol state driven by `calloop`.
 pub struct WaylandState {
     pub conn: Connection,
@@ -87,6 +110,9 @@ pub struct WaylandState {
     pub layer_shell: Option<LayerShell>,
     pub xdg_shell: Option<XdgShell>,
     pub activation_state: Option<ActivationState>,
+    pub data_device_mgr: Option<DataDeviceManagerState>,
+    pub primary_selection_mgr: Option<PrimarySelectionManagerState>,
+    pub text_input_mgr: Option<SimpleGlobal<ZwpTextInputManagerV3, 1>>,
     pub viewporter: Option<SimpleGlobal<WpViewporter, 1>>,
     pub fractional_scale_mgr: Option<SimpleGlobal<WpFractionalScaleManagerV1, 1>>,
     pub relative_pointer_mgr: Option<SimpleGlobal<ZwpRelativePointerManagerV1, 1>>,
@@ -99,17 +125,32 @@ pub struct WaylandState {
     pub keyboard_seat: Option<wl_seat::WlSeat>,
     pub pointer: Option<wl_pointer::WlPointer>,
     pub pointer_seat: Option<wl_seat::WlSeat>,
+    pub touch: Option<wl_touch::WlTouch>,
+    pub touch_seat: Option<wl_seat::WlSeat>,
     pub relative_pointer: Option<ZwpRelativePointerV1>,
     pub cursor_shape_device: Option<WpCursorShapeDeviceV1>,
+    pub fallback_cursor: FallbackCursorState,
 
     pub modifiers: Modifiers,
     pub pointer_left_pressed: bool,
+    pub last_pointer_pos: (f64, f64),
     pub pointer_enter_serial: Option<u32>,
     pub last_pointer_press_serial: Option<u32>,
+    pub last_input_serial: u32,
+    pub last_interaction: Option<InteractionSerial>,
     pub pointer_window_id: Option<u64>,
+    pub active_touch: Option<ActiveTouchState>,
     pub current_cursor_shape: Option<(u64, CursorShape)>,
+    /// Window currently holding `wl_keyboard` enter focus (strictly maintained
+    /// by `wl_keyboard::enter/leave` and keyboard teardown).
+    pub keyboard_focus_window_id: Option<u64>,
+    /// Logical focused/activated window tracked across `wl_keyboard` and
+    /// `xdg_toplevel::ACTIVATED`.
     pub focused_window_id: Option<u64>,
     pub last_click: Option<LastClickState>,
+
+    pub ime: ImeState,
+    pub clipboard: ClipboardState,
 
     pub app_id: String,
     pub activation_token: Option<String>,
@@ -133,11 +174,92 @@ impl WaylandState {
         self.pending_events.push_back(ev);
     }
 
+    pub fn record_interaction_serial(&mut self, seat: Option<&wl_seat::WlSeat>, serial: u32) {
+        self.last_input_serial = serial;
+        if let Some(seat) = seat {
+            self.last_interaction = Some(InteractionSerial {
+                seat: seat.clone(),
+                serial,
+                at: Instant::now(),
+                consumed: false,
+            });
+        }
+    }
+
+    /// Consume the most recent interaction serial for `xdg_popup.grab()` if it
+    /// is still fresh (`<= 500ms`) and unconsumed.
+    pub fn take_fresh_popup_grab(&mut self) -> Option<(wl_seat::WlSeat, u32)> {
+        let entry = self.last_interaction.as_mut()?;
+        if is_popup_grab_serial_fresh(entry.at.elapsed(), entry.consumed) {
+            entry.consumed = true;
+            Some((entry.seat.clone(), entry.serial))
+        } else {
+            None
+        }
+    }
+
     pub fn window_id_for_surface(&self, surface: &wl_surface::WlSurface) -> Option<u64> {
         self.windows
             .values()
             .find(|w| w.matches_surface(surface))
             .map(|w| w.id)
+    }
+
+    /// Edge-triggered focus/blur synchronization shared by `wl_keyboard` and
+    /// `xdg_toplevel` `ACTIVATED` state changes so events are never duplicated.
+    pub fn apply_window_focus_change(&mut self, win_id: u64, focused: bool) {
+        if focused {
+            if self.focused_window_id == Some(win_id)
+                && self.windows.get(&win_id).is_some_and(|w| w.focused)
+            {
+                return;
+            }
+            if let Some(prev_id) = self.focused_window_id.replace(win_id)
+                && prev_id != win_id
+                && let Some(prev) = self.windows.get_mut(&prev_id)
+                && prev.focused
+            {
+                prev.focused = false;
+                self.push_event(PendingEvent::Window {
+                    window_id: prev_id,
+                    event: WindowEvent::Blurred,
+                });
+                self.push_event(PendingEvent::Surface {
+                    window_id: prev_id,
+                    event: SurfaceEventData::Blur,
+                });
+            }
+            if let Some(win) = self.windows.get_mut(&win_id)
+                && !win.focused
+            {
+                win.focused = true;
+                self.push_event(PendingEvent::Window {
+                    window_id: win_id,
+                    event: WindowEvent::Focused,
+                });
+                self.push_event(PendingEvent::Surface {
+                    window_id: win_id,
+                    event: SurfaceEventData::Focus,
+                });
+            }
+        } else {
+            if self.focused_window_id == Some(win_id) {
+                self.focused_window_id = None;
+            }
+            if let Some(win) = self.windows.get_mut(&win_id)
+                && win.focused
+            {
+                win.focused = false;
+                self.push_event(PendingEvent::Window {
+                    window_id: win_id,
+                    event: WindowEvent::Blurred,
+                });
+                self.push_event(PendingEvent::Surface {
+                    window_id: win_id,
+                    event: SurfaceEventData::Blur,
+                });
+            }
+        }
     }
 
     pub fn flush_pending_surface_frames(&mut self) {
@@ -156,7 +278,7 @@ impl WaylandState {
         }
     }
 
-    fn maybe_emit_scale_resize(&mut self, window_id: u64) {
+    pub(crate) fn maybe_emit_scale_resize(&mut self, window_id: u64) {
         let emit = self.windows.get_mut(&window_id).and_then(|win| {
             let eff = win.surface.effective_scale();
             if scale_changed(win.surface.last_reported_scale, eff) {
@@ -193,6 +315,9 @@ impl CompositorHandler for WaylandState {
         };
         if let Some(win) = self.windows.get_mut(&win_id) {
             win.surface.integer_scale = new_factor.max(1);
+        }
+        if self.pointer_window_id == Some(win_id) {
+            self.apply_cursor_for_window(win_id, true);
         }
         self.maybe_emit_scale_resize(win_id);
     }
@@ -442,6 +567,7 @@ impl WindowHandler for WaylandState {
         let mut emit_resize = None;
         let mut emit_renew = false;
         let mut state_events: Vec<WindowEvent> = Vec::new();
+        let mut activated_edge: Option<bool> = None;
         if let Some(win) = self.windows.get_mut(&win_id) {
             let first_configure = !win.surface.configured;
             win.surface.configured = true;
@@ -476,6 +602,11 @@ impl WindowHandler for WaylandState {
                         WindowEvent::LeftFullscreen
                     });
                 }
+                let is_act = configure.is_activated();
+                if x.activated != is_act {
+                    x.activated = is_act;
+                    activated_edge = Some(is_act);
+                }
             }
 
             if first_configure {
@@ -507,6 +638,9 @@ impl WindowHandler for WaylandState {
                 event: ev,
             });
         }
+        if let Some(is_act) = activated_edge {
+            self.apply_window_focus_change(win_id, is_act);
+        }
         if let Some((bounds, metrics)) = emit_resize {
             self.push_event(PendingEvent::Window {
                 window_id: win_id,
@@ -525,216 +659,11 @@ impl WindowHandler for WaylandState {
     }
 }
 
-impl SeatHandler for WaylandState {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-
-    fn new_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {}
-
-    fn new_capability(
-        &mut self,
-        _conn: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Keyboard
-            && self.keyboard.is_none()
-            && let Ok(kbd) = self.seat_state.get_keyboard_with_repeat(
-                qh,
-                &seat,
-                None,
-                self.loop_handle.clone(),
-                Box::new(|state, _wl_kbd, event| {
-                    state.handle_key_press_or_repeat(&event, true);
-                }),
-            )
-        {
-            self.keyboard_seat = Some(seat.clone());
-            self.keyboard = Some(kbd);
-        }
-
-        if capability == Capability::Pointer
-            && self.pointer.is_none()
-            && let Ok(pointer) = self.seat_state.get_pointer(qh, &seat)
-        {
-            if let Some(mgr) = self
-                .relative_pointer_mgr
-                .as_ref()
-                .and_then(|g| g.get().ok())
-            {
-                self.relative_pointer = Some(mgr.get_relative_pointer(&pointer, qh, ()));
-            }
-            if let Some(mgr) = self.cursor_shape_mgr.as_ref().and_then(|g| g.get().ok()) {
-                self.cursor_shape_device = Some(mgr.get_pointer(&pointer, qh, ()));
-            }
-            self.pointer_seat = Some(seat);
-            self.pointer = Some(pointer);
-        }
-    }
-
-    fn remove_capability(
-        &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Keyboard
-            && self.keyboard_seat.as_ref() == Some(&seat)
-        {
-            self.keyboard_seat = None;
-            if let Some(kbd) = self.keyboard.take() {
-                kbd.release();
-            }
-        }
-        if capability == Capability::Pointer
-            && self.pointer_seat.as_ref() == Some(&seat)
-        {
-            self.pointer_seat = None;
-            self.pointer_left_pressed = false;
-            self.finish_all_layer_drags();
-            if let Some(csd) = self.cursor_shape_device.take() {
-                csd.destroy();
-            }
-            if let Some(rp) = self.relative_pointer.take() {
-                rp.destroy();
-            }
-            self.pointer_enter_serial = None;
-            self.pointer_window_id = None;
-            self.current_cursor_shape = None;
-            if let Some(ptr) = self.pointer.take() {
-                ptr.release();
-            }
-        }
-    }
-
-    fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
-        if self.keyboard_seat.as_ref() == Some(&seat) {
-            self.keyboard_seat = None;
-            if let Some(kbd) = self.keyboard.take() {
-                kbd.release();
-            }
-        }
-        if self.pointer_seat.as_ref() == Some(&seat) {
-            self.pointer_seat = None;
-            self.pointer_left_pressed = false;
-            self.finish_all_layer_drags();
-            if let Some(csd) = self.cursor_shape_device.take() {
-                csd.destroy();
-            }
-            if let Some(rp) = self.relative_pointer.take() {
-                rp.destroy();
-            }
-            self.pointer_enter_serial = None;
-            self.pointer_window_id = None;
-            self.current_cursor_shape = None;
-            if let Some(ptr) = self.pointer.take() {
-                ptr.release();
-            }
-        }
-    }
-}
-
 impl ActivationHandler for WaylandState {
     type RequestData = RequestData;
 
     fn new_token(&mut self, token: String, _data: &Self::RequestData) {
         self.activation_token = Some(token);
-    }
-}
-
-impl Dispatch<ZwpRelativePointerV1, ()> for WaylandState {
-    fn event(
-        state: &mut Self,
-        _proxy: &ZwpRelativePointerV1,
-        event: zwp_relative_pointer_v1::Event,
-        _data: &(),
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
-        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
-            for win in state.windows.values_mut() {
-                if let WindowRole::Layer(l) = &mut win.role
-                    && l.dragging
-                {
-                    l.pending_drag_dx += dx;
-                    l.pending_drag_dy += dy;
-                    break;
-                }
-            }
-        }
-    }
-}
-
-impl Dispatch<wl_callback::WlCallback, DragSyncCallback> for WaylandState {
-    fn event(
-        state: &mut Self,
-        _proxy: &wl_callback::WlCallback,
-        event: wl_callback::Event,
-        data: &DragSyncCallback,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
-        if matches!(event, wl_callback::Event::Done { .. })
-            && let Some(win) = state.windows.get_mut(&data.window_id)
-            && let WindowRole::Layer(l) = &mut win.role
-            && l.drag_gen == data.drag_gen
-        {
-            l.fallback_sync_pending = false;
-        }
-    }
-}
-
-impl Dispatch<WpCursorShapeDeviceV1, ()> for WaylandState {
-    fn event(
-        _state: &mut Self,
-        _proxy: &WpCursorShapeDeviceV1,
-        _event: wp_cursor_shape_device_v1::Event,
-        _data: &(),
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<WpViewport, ()> for WaylandState {
-    fn event(
-        _state: &mut Self,
-        _proxy: &WpViewport,
-        _event: wp_viewport::Event,
-        _data: &(),
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<WpFractionalScaleV1, u64> for WaylandState {
-    fn event(
-        state: &mut Self,
-        proxy: &WpFractionalScaleV1,
-        event: wp_fractional_scale_v1::Event,
-        window_id: &u64,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
-        let wp_fractional_scale_v1::Event::PreferredScale { scale } = event else {
-            return;
-        };
-        let Some(new_scale) = fractional_scale_from_wp(scale) else {
-            return;
-        };
-        if let Some(win) = state.windows.get_mut(window_id) {
-            if win.surface.fractional_scale_obj.as_ref() != Some(proxy) {
-                return;
-            }
-            win.surface.fractional_scale = Some(new_scale);
-        } else {
-            return;
-        }
-        state.maybe_emit_scale_resize(*window_id);
     }
 }
 
@@ -744,16 +673,21 @@ delegate_shm!(WaylandState);
 delegate_seat!(WaylandState);
 delegate_keyboard!(WaylandState);
 delegate_pointer!(WaylandState);
+delegate_touch!(WaylandState);
 delegate_layer!(WaylandState);
 delegate_xdg_shell!(WaylandState);
 delegate_xdg_window!(WaylandState);
+delegate_xdg_popup!(WaylandState);
 delegate_activation!(WaylandState);
+delegate_data_device!(WaylandState);
+delegate_primary_selection!(WaylandState);
 delegate_registry!(WaylandState);
 
 delegate_simple!(WaylandState, WpViewporter, 1);
 delegate_simple!(WaylandState, WpFractionalScaleManagerV1, 1);
 delegate_simple!(WaylandState, ZwpRelativePointerManagerV1, 1);
 delegate_simple!(WaylandState, WpCursorShapeManagerV1, 1);
+delegate_simple!(WaylandState, ZwpTextInputManagerV3, 1);
 
 impl ProvidesRegistryState for WaylandState {
     fn registry(&mut self) -> &mut RegistryState {

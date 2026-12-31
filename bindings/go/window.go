@@ -162,19 +162,20 @@ func (w *Window) App() *App {
 	return w.app
 }
 
-func (w *Window) appPtr(op string) (uintptr, error) {
+func (w *Window) acquireCall(op string) (uintptr, func(), error) {
 	if w == nil || w.app == nil {
-		return 0, &StatusError{Op: op, Status: StatusInvalidArg}
+		return 0, nil, &StatusError{Op: op, Status: StatusInvalidArg}
 	}
-	return w.app.appPtr(op)
+	return w.app.acquireCall(op)
 }
 
 // CreateWindow creates a new xdg_toplevel, layer-shell, or flyout window.
 func (a *App) CreateWindow(opts WindowOptions) (*Window, error) {
-	ptr, err := a.appPtr("zako_window_create")
+	ptr, release, err := a.acquireCall("zako_window_create")
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	var layerCfg LayerConfig
 	var flyoutCfg FlyoutConfig
@@ -209,10 +210,11 @@ func (a *App) CreateWindow(opts WindowOptions) (*Window, error) {
 
 // DestroyWindow destroys a window by ID.
 func (a *App) DestroyWindow(windowID uint64) error {
-	ptr, err := a.appPtr("zako_window_destroy")
+	ptr, release, err := a.acquireCall("zako_window_destroy")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(a.lib.syms.windowDestroy, ptr, uintptr(windowID))
 	return statusError("zako_window_destroy", Status(int32(r1)))
 }
@@ -227,40 +229,44 @@ func (w *Window) Destroy() error {
 
 // Show shows and activates the window.
 func (w *Window) Show() error {
-	ptr, err := w.appPtr("zako_window_show")
+	ptr, release, err := w.acquireCall("zako_window_show")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowShow, ptr, uintptr(w.id))
 	return statusError("zako_window_show", Status(int32(r1)))
 }
 
 // ShowInactive shows the window without focusing/activating it.
 func (w *Window) ShowInactive() error {
-	ptr, err := w.appPtr("zako_window_show_inactive")
+	ptr, release, err := w.acquireCall("zako_window_show_inactive")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowShowInactive, ptr, uintptr(w.id))
 	return statusError("zako_window_show_inactive", Status(int32(r1)))
 }
 
 // Hide hides the window.
 func (w *Window) Hide() error {
-	ptr, err := w.appPtr("zako_window_hide")
+	ptr, release, err := w.acquireCall("zako_window_hide")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowHide, ptr, uintptr(w.id))
 	return statusError("zako_window_hide", Status(int32(r1)))
 }
 
 // IsVisible reports whether the window is currently visible.
 func (w *Window) IsVisible() (bool, error) {
-	ptr, err := w.appPtr("zako_window_is_visible")
+	ptr, release, err := w.acquireCall("zako_window_is_visible")
 	if err != nil {
 		return false, err
 	}
+	defer release()
 	var visible uint8
 	r1, _, _ := ffiCall(w.app.lib.syms.windowIsVisible, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&visible)))
 	runtime.KeepAlive(&visible)
@@ -272,20 +278,22 @@ func (w *Window) IsVisible() (bool, error) {
 
 // Close requests that the window close (firing WinEventShouldClose).
 func (w *Window) Close() error {
-	ptr, err := w.appPtr("zako_window_close")
+	ptr, release, err := w.acquireCall("zako_window_close")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowClose, ptr, uintptr(w.id))
 	return statusError("zako_window_close", Status(int32(r1)))
 }
 
 // SetTitle updates the window title.
 func (w *Window) SetTitle(title string) error {
-	ptr, err := w.appPtr("zako_window_set_title")
+	ptr, release, err := w.acquireCall("zako_window_set_title")
 	if err != nil {
 		return err
 	}
+	defer release()
 	s := StrFromString(title)
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetTitle, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&s)))
 	runtime.KeepAlive(title)
@@ -295,10 +303,11 @@ func (w *Window) SetTitle(title string) error {
 
 // SetBounds requests new window bounds in logical DIPs.
 func (w *Window) SetBounds(bounds Rect) error {
-	ptr, err := w.appPtr("zako_window_set_bounds")
+	ptr, release, err := w.acquireCall("zako_window_set_bounds")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetBounds, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&bounds)))
 	runtime.KeepAlive(&bounds)
 	return statusError("zako_window_set_bounds", Status(int32(r1)))
@@ -306,10 +315,11 @@ func (w *Window) SetBounds(bounds Rect) error {
 
 // GetBounds returns the current window bounds in logical DIPs.
 func (w *Window) GetBounds() (Rect, error) {
-	ptr, err := w.appPtr("zako_window_get_bounds")
+	ptr, release, err := w.acquireCall("zako_window_get_bounds")
 	if err != nil {
 		return Rect{}, err
 	}
+	defer release()
 	var bounds Rect
 	r1, _, _ := ffiCall(w.app.lib.syms.windowGetBounds, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&bounds)))
 	runtime.KeepAlive(&bounds)
@@ -321,10 +331,11 @@ func (w *Window) GetBounds() (Rect, error) {
 
 // SetMinSize sets the minimum window size in logical DIPs.
 func (w *Window) SetMinSize(size Size) error {
-	ptr, err := w.appPtr("zako_window_set_min_size")
+	ptr, release, err := w.acquireCall("zako_window_set_min_size")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetMinSize, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&size)))
 	runtime.KeepAlive(&size)
 	return statusError("zako_window_set_min_size", Status(int32(r1)))
@@ -332,10 +343,11 @@ func (w *Window) SetMinSize(size Size) error {
 
 // SetMaxSize sets the maximum window size in logical DIPs.
 func (w *Window) SetMaxSize(size Size) error {
-	ptr, err := w.appPtr("zako_window_set_max_size")
+	ptr, release, err := w.acquireCall("zako_window_set_max_size")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetMaxSize, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&size)))
 	runtime.KeepAlive(&size)
 	return statusError("zako_window_set_max_size", Status(int32(r1)))
@@ -343,40 +355,44 @@ func (w *Window) SetMaxSize(size Size) error {
 
 // SetResizable controls whether the window can be resized by the user.
 func (w *Window) SetResizable(resizable bool) error {
-	ptr, err := w.appPtr("zako_window_set_resizable")
+	ptr, release, err := w.acquireCall("zako_window_set_resizable")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetResizable, ptr, uintptr(w.id), boolArg(resizable))
 	return statusError("zako_window_set_resizable", Status(int32(r1)))
 }
 
 // Focus requests keyboard focus / activation for the window.
 func (w *Window) Focus() error {
-	ptr, err := w.appPtr("zako_window_focus")
+	ptr, release, err := w.acquireCall("zako_window_focus")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowFocus, ptr, uintptr(w.id))
 	return statusError("zako_window_focus", Status(int32(r1)))
 }
 
 // Blur requests releasing focus from the window.
 func (w *Window) Blur() error {
-	ptr, err := w.appPtr("zako_window_blur")
+	ptr, release, err := w.acquireCall("zako_window_blur")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowBlur, ptr, uintptr(w.id))
 	return statusError("zako_window_blur", Status(int32(r1)))
 }
 
 // IsFocused reports whether the window currently has keyboard focus.
 func (w *Window) IsFocused() (bool, error) {
-	ptr, err := w.appPtr("zako_window_is_focused")
+	ptr, release, err := w.acquireCall("zako_window_is_focused")
 	if err != nil {
 		return false, err
 	}
+	defer release()
 	var focused uint8
 	r1, _, _ := ffiCall(w.app.lib.syms.windowIsFocused, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&focused)))
 	runtime.KeepAlive(&focused)
@@ -388,80 +404,88 @@ func (w *Window) IsFocused() (bool, error) {
 
 // Minimize minimizes the window.
 func (w *Window) Minimize() error {
-	ptr, err := w.appPtr("zako_window_minimize")
+	ptr, release, err := w.acquireCall("zako_window_minimize")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowMinimize, ptr, uintptr(w.id))
 	return statusError("zako_window_minimize", Status(int32(r1)))
 }
 
 // Maximize maximizes the window.
 func (w *Window) Maximize() error {
-	ptr, err := w.appPtr("zako_window_maximize")
+	ptr, release, err := w.acquireCall("zako_window_maximize")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowMaximize, ptr, uintptr(w.id))
 	return statusError("zako_window_maximize", Status(int32(r1)))
 }
 
 // Unmaximize unmaximizes the window.
 func (w *Window) Unmaximize() error {
-	ptr, err := w.appPtr("zako_window_unmaximize")
+	ptr, release, err := w.acquireCall("zako_window_unmaximize")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowUnmaximize, ptr, uintptr(w.id))
 	return statusError("zako_window_unmaximize", Status(int32(r1)))
 }
 
 // Restore restores the window from minimized/maximized state.
 func (w *Window) Restore() error {
-	ptr, err := w.appPtr("zako_window_restore")
+	ptr, release, err := w.acquireCall("zako_window_restore")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowRestore, ptr, uintptr(w.id))
 	return statusError("zako_window_restore", Status(int32(r1)))
 }
 
 // SetFullscreen toggles fullscreen mode for the window.
 func (w *Window) SetFullscreen(fullscreen bool) error {
-	ptr, err := w.appPtr("zako_window_set_fullscreen")
+	ptr, release, err := w.acquireCall("zako_window_set_fullscreen")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetFullscreen, ptr, uintptr(w.id), boolArg(fullscreen))
 	return statusError("zako_window_set_fullscreen", Status(int32(r1)))
 }
 
 // SetAlwaysOnTop controls whether the window stays above regular windows.
 func (w *Window) SetAlwaysOnTop(alwaysOnTop bool) error {
-	ptr, err := w.appPtr("zako_window_set_always_on_top")
+	ptr, release, err := w.acquireCall("zako_window_set_always_on_top")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetAlwaysOnTop, ptr, uintptr(w.id), boolArg(alwaysOnTop))
 	return statusError("zako_window_set_always_on_top", Status(int32(r1)))
 }
 
 // SetSkipTaskbar controls whether the window is hidden from the taskbar/pager.
 func (w *Window) SetSkipTaskbar(skipTaskbar bool) error {
-	ptr, err := w.appPtr("zako_window_set_skip_taskbar")
+	ptr, release, err := w.acquireCall("zako_window_set_skip_taskbar")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetSkipTaskbar, ptr, uintptr(w.id), boolArg(skipTaskbar))
 	return statusError("zako_window_set_skip_taskbar", Status(int32(r1)))
 }
 
 // SetOpacity sets the window opacity (passed by pointer per C ABI v0).
 func (w *Window) SetOpacity(opacity float64) error {
-	ptr, err := w.appPtr("zako_window_set_opacity")
+	ptr, release, err := w.acquireCall("zako_window_set_opacity")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetOpacity, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&opacity)))
 	runtime.KeepAlive(&opacity)
 	return statusError("zako_window_set_opacity", Status(int32(r1)))
@@ -470,20 +494,22 @@ func (w *Window) SetOpacity(opacity float64) error {
 // SetIgnoreMouseEvents enables or disables global mouse click-through for the window.
 // Orthogonal to SetInputRegion: enabling ignore overrides the region without discarding it.
 func (w *Window) SetIgnoreMouseEvents(ignore bool) error {
-	ptr, err := w.appPtr("zako_window_set_ignore_mouse_events")
+	ptr, release, err := w.acquireCall("zako_window_set_ignore_mouse_events")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowSetIgnoreMouse, ptr, uintptr(w.id), boolArg(ignore))
 	return statusError("zako_window_set_ignore_mouse_events", Status(int32(r1)))
 }
 
 // IgnoresMouseEvents reports whether mouse events are currently ignored.
 func (w *Window) IgnoresMouseEvents() (bool, error) {
-	ptr, err := w.appPtr("zako_window_ignores_mouse_events")
+	ptr, release, err := w.acquireCall("zako_window_ignores_mouse_events")
 	if err != nil {
 		return false, err
 	}
+	defer release()
 	var ignore uint8
 	r1, _, _ := ffiCall(w.app.lib.syms.windowIgnoresMouse, ptr, uintptr(w.id), uintptr(unsafe.Pointer(&ignore)))
 	runtime.KeepAlive(&ignore)
@@ -495,10 +521,11 @@ func (w *Window) IgnoresMouseEvents() (bool, error) {
 
 // SetInputRegion updates the hit-testable input region of the window.
 func (w *Window) SetInputRegion(region InputRegion) error {
-	ptr, err := w.appPtr("zako_window_set_input_region")
+	ptr, release, err := w.acquireCall("zako_window_set_input_region")
 	if err != nil {
 		return err
 	}
+	defer release()
 	rects, full := region.rawArgs()
 	var rectsPtr unsafe.Pointer
 	if len(rects) > 0 {
@@ -518,20 +545,22 @@ func (w *Window) SetInputRegion(region InputRegion) error {
 
 // StartDrag begins an interactive compositor move/drag operation.
 func (w *Window) StartDrag() error {
-	ptr, err := w.appPtr("zako_window_start_drag")
+	ptr, release, err := w.acquireCall("zako_window_start_drag")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowStartDrag, ptr, uintptr(w.id))
 	return statusError("zako_window_start_drag", Status(int32(r1)))
 }
 
 // StartResize begins an interactive compositor resize operation along edge (Resize*).
 func (w *Window) StartResize(edge uint32) error {
-	ptr, err := w.appPtr("zako_window_start_resize")
+	ptr, release, err := w.acquireCall("zako_window_start_resize")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(w.app.lib.syms.windowStartResize, ptr, uintptr(w.id), uintptr(edge))
 	return statusError("zako_window_start_resize", Status(int32(r1)))
 }

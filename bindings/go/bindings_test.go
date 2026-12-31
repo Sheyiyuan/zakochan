@@ -15,8 +15,8 @@ import (
 func TestSymbolTableCompleteness(t *testing.T) {
 	var s symbols
 	table := symbolTable(&s)
-	if len(table) != 64 {
-		t.Fatalf("symbolTable len = %d, want 64", len(table))
+	if len(table) != 70 {
+		t.Fatalf("symbolTable len = %d, want 70", len(table))
 	}
 
 	seenNames := make(map[string]struct{}, len(table))
@@ -46,8 +46,8 @@ func TestSymbolTableCompleteness(t *testing.T) {
 	}
 	re := regexp.MustCompile(`(?m)^(?:ZakoStatus|uint32_t|uint8_t|void)\s+(zako_[a-z0-9_]+)\s*\(`)
 	matches := re.FindAllStringSubmatch(string(data), -1)
-	if len(matches) != 64 {
-		t.Fatalf("header %s declares %d zako_* functions, want 64", headerPath, len(matches))
+	if len(matches) != 70 {
+		t.Fatalf("header %s declares %d zako_* functions, want 70", headerPath, len(matches))
 	}
 	headerSet := make(map[string]struct{}, len(matches))
 	for _, m := range matches {
@@ -185,6 +185,24 @@ func TestCallbackRegistryRoutingAndRelease(t *testing.T) {
 	}
 	if app2Called {
 		t.Fatalf("app2 should not have been called for id1")
+	}
+
+	// AppEventOpenFiles with mutable buffer, spaces, and CJK paths.
+	openFilesBuf := []byte("/tmp/hello world.png\n/tmp/中文 文档.txt\n\n")
+	rawOpenEv := AppEvent{
+		Kind: AppEventOpenFiles,
+		Text: Str{Ptr: unsafe.SliceData(openFilesBuf), Len: uintptr(len(openFilesBuf))},
+	}
+	if ret := reg.dispatchApp(id1, &rawOpenEv); ret != EventConsumed {
+		t.Fatalf("dispatchApp(OpenFiles) = %d, want %d", ret, EventConsumed)
+	}
+	openFilesBuf[0] = '!'
+	gotFiles := appGot1.OpenFiles()
+	if len(gotFiles) != 2 || gotFiles[0] != "/tmp/hello world.png" || gotFiles[1] != "/tmp/中文 文档.txt" {
+		t.Fatalf("OpenFiles() = %q, want [/tmp/hello world.png /tmp/中文 文档.txt]", gotFiles)
+	}
+	if (AppEventData{Kind: AppEventThemeChanged, Text: "/tmp/a"}).OpenFiles() != nil {
+		t.Fatalf("non-OpenFiles AppEventData.OpenFiles() should return nil")
 	}
 
 	// Window event.
@@ -420,6 +438,44 @@ func TestConfigBuildersAndStructSize(t *testing.T) {
 		t.Errorf("unexpected TrayConfig: %+v", trayCfg)
 	}
 
+	// FileDialogConfig (M2 additive)
+	fdCfg := buildFileDialogConfig(FileDialogOptions{
+		Title:       "Open Files",
+		AcceptLabel: "Choose",
+		Directory:   "/tmp",
+		DefaultName: "report.png",
+		FiltersSpec: "Images|*.png;image/webp",
+		Multiple:    true,
+		Folders:     true,
+		Modal:       true,
+	})
+	if fdCfg.StructSize != uint32(unsafe.Sizeof(FileDialogConfig{})) {
+		t.Errorf("FileDialogConfig.StructSize = %d, want %d", fdCfg.StructSize, unsafe.Sizeof(FileDialogConfig{}))
+	}
+	wantFDFlags := FileDialogMultiple | FileDialogFolders | FileDialogModal
+	if fdCfg.Flags != wantFDFlags ||
+		fdCfg.Title.String() != "Open Files" ||
+		fdCfg.AcceptLabel.String() != "Choose" ||
+		fdCfg.Directory.String() != "/tmp" ||
+		fdCfg.DefaultName.String() != "report.png" ||
+		fdCfg.FiltersSpec.String() != "Images|*.png;image/webp" {
+		t.Errorf("unexpected FileDialogConfig: %+v", fdCfg)
+	}
+
+	// NotificationConfig (M2 additive)
+	notifCfg := buildNotificationConfig(NotificationOptions{
+		Flags: 0,
+		ID:    "notif-1",
+		Title: "下载完成",
+		Body:  "report.pdf 已保存",
+	})
+	if notifCfg.StructSize != uint32(unsafe.Sizeof(NotificationConfig{})) {
+		t.Errorf("NotificationConfig.StructSize = %d, want %d", notifCfg.StructSize, unsafe.Sizeof(NotificationConfig{}))
+	}
+	if notifCfg.ID.String() != "notif-1" || notifCfg.Title.String() != "下载完成" || notifCfg.Body.String() != "report.pdf 已保存" {
+		t.Errorf("unexpected NotificationConfig: %+v", notifCfg)
+	}
+
 	// InputRegion helpers
 	if rects, full := FullInputRegion().rawArgs(); full != 1 || rects != nil {
 		t.Errorf("FullInputRegion = (%v, %d), want (nil, 1)", rects, full)
@@ -511,6 +567,24 @@ func TestNilAndClosedGuards(t *testing.T) {
 	if _, err := closedApp.ClipboardReadText(); !errors.Is(err, ErrClosed) {
 		t.Errorf("closed App.ClipboardReadText() = %v, want ErrClosed", err)
 	}
+	if _, err := closedApp.ClipboardFormats(); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed App.ClipboardFormats() = %v, want ErrClosed", err)
+	}
+	if _, err := closedApp.PortalOpenFile(FileDialogOptions{}); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed App.PortalOpenFile() = %v, want ErrClosed", err)
+	}
+	if _, err := closedApp.PortalSaveFile(FileDialogOptions{}); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed App.PortalSaveFile() = %v, want ErrClosed", err)
+	}
+	if err := closedApp.PortalOpenURI("https://example.com"); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed App.PortalOpenURI() = %v, want ErrClosed", err)
+	}
+	if err := closedApp.PortalShowNotification(NotificationOptions{ID: "1", Title: "T"}); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed App.PortalShowNotification() = %v, want ErrClosed", err)
+	}
+	if err := closedApp.PortalRemoveNotification("1"); !errors.Is(err, ErrClosed) {
+		t.Errorf("closed App.PortalRemoveNotification() = %v, want ErrClosed", err)
+	}
 
 	var nilWin *Window
 	if err := nilWin.Show(); !errors.Is(err, ErrInvalidArg) {
@@ -519,6 +593,40 @@ func TestNilAndClosedGuards(t *testing.T) {
 	var nilTray *Tray
 	if err := nilTray.SetTitle("x"); !errors.Is(err, ErrInvalidArg) {
 		t.Errorf("nil Tray.SetTitle() = %v, want ErrInvalidArg", err)
+	}
+}
+
+func TestDispatchCallbackRecoverPreventsPanicAcrossFFI(t *testing.T) {
+	id := defaultCallbacks.register(Callbacks{
+		OnAppEvent: func(AppEventData) uint8 {
+			panic("boom app")
+		},
+		OnWindowEvent: func(uint64, WindowEventData) uint8 {
+			panic("boom window")
+		},
+		OnSurfaceEvent: func(uint64, SurfaceEventData) uint8 {
+			panic("boom surface")
+		},
+		OnTrayEvent: func(uint64, TrayEventData) uint8 {
+			panic("boom tray")
+		},
+	})
+	defer defaultCallbacks.unregister(id)
+
+	if ret := dispatchAppEvent(id, &AppEvent{Kind: AppEventReady}); ret != EventIgnored {
+		t.Fatalf("panicking dispatchAppEvent = %d, want EventIgnored", ret)
+	}
+	if ret := dispatchWindowEvent(id, 1, &WindowEvent{Kind: WinEventFocused}); ret != EventIgnored {
+		t.Fatalf("panicking dispatchWindowEvent = %d, want EventIgnored", ret)
+	}
+	if ret := dispatchSurfaceEvent(id, 1, &SurfaceEvent{Kind: SurfEventFocus}); ret != EventIgnored {
+		t.Fatalf("panicking dispatchSurfaceEvent = %d, want EventIgnored", ret)
+	}
+	if ret := dispatchTrayEvent(id, 1, &TrayEvent{Kind: TrayEventClicked}); ret != EventIgnored {
+		t.Fatalf("panicking dispatchTrayEvent = %d, want EventIgnored", ret)
+	}
+	if defaultCallbacks.inCallback(id) {
+		t.Fatalf("callback depth leaked after panic recovery")
 	}
 }
 
@@ -549,10 +657,14 @@ func TestOpenSharedLibraryIntegration(t *testing.T) {
 		t.Skip("shared library integration test only runs on linux amd64/arm64/loong64")
 	}
 
-	candidates := []string{
-		filepath.Join("..", "..", "target", "debug", "libzakochan.so"),
-		filepath.Join("..", "..", "target", "release", "libzakochan.so"),
+	var candidates []string
+	if env := os.Getenv("ZAKOCHAN_LIB"); env != "" {
+		candidates = append(candidates, env)
 	}
+	candidates = append(candidates,
+		filepath.Join("..", "..", "target", "release", "libzakochan.so"),
+		filepath.Join("..", "..", "target", "debug", "libzakochan.so"),
+	)
 	var soPath string
 	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
@@ -586,4 +698,66 @@ func TestOpenSharedLibraryIntegration(t *testing.T) {
 	t.Logf("Loaded %s: ABI=%d features=%#x (SHM=%v WGPU=%v EGL=%v)",
 		lib.Path(), lib.ABIVersion(), features,
 		lib.HasFeature(FeatureSHM), lib.HasFeature(FeatureWGPU), lib.HasFeature(FeatureEGL))
+
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		app, err := lib.CreateApp(AppOptions{Name: "zakochan-go-m2-live", AppID: "com.sheyiyuan.zakochan.golive"}, Callbacks{})
+		if err != nil {
+			t.Fatalf("CreateApp failed: %v", err)
+		}
+		defer func() {
+			if err := app.Destroy(); err != nil {
+				t.Errorf("App.Destroy() failed: %v", err)
+			}
+		}()
+
+		// Portal parameter validation without blocking GUI dialogs.
+		if err := app.PortalOpenURI(""); !errors.Is(err, ErrInvalidArg) {
+			t.Errorf("PortalOpenURI(\"\") = %v, want ErrInvalidArg", err)
+		}
+		if err := app.PortalOpenURI("not a valid uri :::"); !errors.Is(err, ErrInvalidArg) {
+			t.Errorf("PortalOpenURI(invalid) = %v, want ErrInvalidArg", err)
+		}
+		if err := app.PortalShowNotification(NotificationOptions{ID: "", Title: "Hi"}); !errors.Is(err, ErrInvalidArg) {
+			t.Errorf("PortalShowNotification(empty id) = %v, want ErrInvalidArg", err)
+		}
+		if err := app.PortalShowNotification(NotificationOptions{ID: "n1", Title: ""}); !errors.Is(err, ErrInvalidArg) {
+			t.Errorf("PortalShowNotification(empty title) = %v, want ErrInvalidArg", err)
+		}
+		if err := app.PortalRemoveNotification(""); !errors.Is(err, ErrInvalidArg) {
+			t.Errorf("PortalRemoveNotification(\"\") = %v, want ErrInvalidArg", err)
+		}
+
+		// Native Wayland clipboard self-read loopback + lightweight format probe.
+		const sample = "你好 zakochan Go M2 剪贴板"
+		if err := app.ClipboardWriteText(sample); err != nil {
+			t.Fatalf("ClipboardWriteText failed: %v", err)
+		}
+		if mask, err := app.ClipboardFormats(); err != nil || mask&ClipboardFormatText == 0 {
+			t.Fatalf("ClipboardFormats after WriteText = (%#x, %v), want ClipboardFormatText bit set", mask, err)
+		}
+		gotText, err := app.ClipboardReadText()
+		if err != nil || gotText != sample {
+			t.Fatalf("ClipboardReadText = (%q, %v), want (%q, nil)", gotText, err, sample)
+		}
+		samplePNG := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
+		if err := app.ClipboardWritePNG(samplePNG); err != nil {
+			t.Fatalf("ClipboardWritePNG failed: %v", err)
+		}
+		if mask, err := app.ClipboardFormats(); err != nil || mask&ClipboardFormatPNG == 0 {
+			t.Fatalf("ClipboardFormats after WritePNG = (%#x, %v), want ClipboardFormatPNG bit set", mask, err)
+		}
+		gotPNG, err := app.ClipboardReadPNG()
+		if err != nil || string(gotPNG) != string(samplePNG) {
+			t.Fatalf("ClipboardReadPNG = (%x, %v), want (%x, nil)", gotPNG, err, samplePNG)
+		}
+		if err := app.ClipboardClear(); err != nil {
+			t.Fatalf("ClipboardClear failed: %v", err)
+		}
+		if mask, err := app.ClipboardFormats(); err != nil || mask != 0 {
+			t.Fatalf("ClipboardFormats after Clear = (%#x, %v), want (0, nil)", mask, err)
+		}
+	}
 }

@@ -100,10 +100,11 @@ func (t *Tray) App() *App {
 
 // CreateTray registers a StatusNotifierItem tray icon.
 func (a *App) CreateTray(opts TrayOptions) (*Tray, error) {
-	ptr, err := a.appPtr("zako_tray_create")
+	ptr, release, err := a.acquireCall("zako_tray_create")
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	cfg := buildTrayConfig(opts)
 	var trayID uint64
 	r1, _, _ := ffiCall(
@@ -126,20 +127,22 @@ func (a *App) CreateTray(opts TrayOptions) (*Tray, error) {
 
 // DestroyTray destroys a tray icon by ID.
 func (a *App) DestroyTray(trayID uint64) error {
-	ptr, err := a.appPtr("zako_tray_destroy")
+	ptr, release, err := a.acquireCall("zako_tray_destroy")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(a.lib.syms.trayDestroy, ptr, uintptr(trayID))
 	return statusError("zako_tray_destroy", Status(int32(r1)))
 }
 
 // SetTrayTooltip updates the tooltip of a tray icon.
 func (a *App) SetTrayTooltip(trayID uint64, tooltip string) error {
-	ptr, err := a.appPtr("zako_tray_set_tooltip")
+	ptr, release, err := a.acquireCall("zako_tray_set_tooltip")
 	if err != nil {
 		return err
 	}
+	defer release()
 	s := StrFromString(tooltip)
 	r1, _, _ := ffiCall(a.lib.syms.traySetTooltip, ptr, uintptr(trayID), uintptr(unsafe.Pointer(&s)))
 	runtime.KeepAlive(tooltip)
@@ -149,10 +152,11 @@ func (a *App) SetTrayTooltip(trayID uint64, tooltip string) error {
 
 // SetTrayTitle updates the title of a tray icon.
 func (a *App) SetTrayTitle(trayID uint64, title string) error {
-	ptr, err := a.appPtr("zako_tray_set_title")
+	ptr, release, err := a.acquireCall("zako_tray_set_title")
 	if err != nil {
 		return err
 	}
+	defer release()
 	s := StrFromString(title)
 	r1, _, _ := ffiCall(a.lib.syms.traySetTitle, ptr, uintptr(trayID), uintptr(unsafe.Pointer(&s)))
 	runtime.KeepAlive(title)
@@ -162,30 +166,33 @@ func (a *App) SetTrayTitle(trayID uint64, title string) error {
 
 // SetTrayVisible shows or hides a tray icon.
 func (a *App) SetTrayVisible(trayID uint64, visible bool) error {
-	ptr, err := a.appPtr("zako_tray_set_visible")
+	ptr, release, err := a.acquireCall("zako_tray_set_visible")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(a.lib.syms.traySetVisible, ptr, uintptr(trayID), boolArg(visible))
 	return statusError("zako_tray_set_visible", Status(int32(r1)))
 }
 
 // SetTrayActivatable controls whether the tray icon accepts activation clicks.
 func (a *App) SetTrayActivatable(trayID uint64, activatable bool) error {
-	ptr, err := a.appPtr("zako_tray_set_activatable")
+	ptr, release, err := a.acquireCall("zako_tray_set_activatable")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(a.lib.syms.traySetActivatable, ptr, uintptr(trayID), boolArg(activatable))
 	return statusError("zako_tray_set_activatable", Status(int32(r1)))
 }
 
 // SetTrayMenuJSON updates a tray icon's menu from a JSON payload.
 func (a *App) SetTrayMenuJSON(trayID uint64, menuJSON string) error {
-	ptr, err := a.appPtr("zako_tray_set_menu_json")
+	ptr, release, err := a.acquireCall("zako_tray_set_menu_json")
 	if err != nil {
 		return err
 	}
+	defer release()
 	s := StrFromString(menuJSON)
 	r1, _, _ := ffiCall(a.lib.syms.traySetMenuJSON, ptr, uintptr(trayID), uintptr(unsafe.Pointer(&s)))
 	runtime.KeepAlive(menuJSON)
@@ -196,10 +203,11 @@ func (a *App) SetTrayMenuJSON(trayID uint64, menuJSON string) error {
 // SetTrayIconRGBA updates a tray icon's RGBA pixel buffer (PixelPremulRGBA8 or
 // PixelStraightRGBA8). Pass nil/empty pixels with width=0, height=0 to clear.
 func (a *App) SetTrayIconRGBA(trayID uint64, pixels []byte, width, height, pixelFormat uint32) error {
-	ptr, err := a.appPtr("zako_tray_set_icon_rgba")
+	ptr, release, err := a.acquireCall("zako_tray_set_icon_rgba")
 	if err != nil {
 		return err
 	}
+	defer release()
 	var pixelsPtr unsafe.Pointer
 	if len(pixels) > 0 {
 		pixelsPtr = unsafe.Pointer(unsafe.SliceData(pixels))
@@ -290,10 +298,11 @@ func (t *Tray) ClearIcon() error {
 
 // ClipboardWriteText writes UTF-8 text to the system clipboard.
 func (a *App) ClipboardWriteText(text string) error {
-	ptr, err := a.appPtr("zako_clipboard_write_text")
+	ptr, release, err := a.acquireCall("zako_clipboard_write_text")
 	if err != nil {
 		return err
 	}
+	defer release()
 	s := StrFromString(text)
 	r1, _, _ := ffiCall(a.lib.syms.clipboardWriteText, ptr, uintptr(unsafe.Pointer(&s)))
 	runtime.KeepAlive(text)
@@ -303,10 +312,11 @@ func (a *App) ClipboardWriteText(text string) error {
 
 // ClipboardWritePNG writes PNG image bytes to the system clipboard.
 func (a *App) ClipboardWritePNG(png []byte) error {
-	ptr, err := a.appPtr("zako_clipboard_write_png")
+	ptr, release, err := a.acquireCall("zako_clipboard_write_png")
 	if err != nil {
 		return err
 	}
+	defer release()
 	b := BytesFromSlice(png)
 	r1, _, _ := ffiCall(a.lib.syms.clipboardWritePNG, ptr, uintptr(unsafe.Pointer(&b)))
 	runtime.KeepAlive(png)
@@ -317,10 +327,11 @@ func (a *App) ClipboardWritePNG(png []byte) error {
 // ClipboardReadText reads UTF-8 text from the system clipboard as a Go-owned string.
 // The underlying Rust OwnedBytes buffer is always released before returning.
 func (a *App) ClipboardReadText() (string, error) {
-	ptr, err := a.appPtr("zako_clipboard_read_text")
+	ptr, release, err := a.acquireCall("zako_clipboard_read_text")
 	if err != nil {
 		return "", err
 	}
+	defer release()
 	var out OwnedBytes
 	defer func() {
 		if out.Ptr != nil || out.Cap != 0 {
@@ -338,10 +349,11 @@ func (a *App) ClipboardReadText() (string, error) {
 // ClipboardReadPNG reads PNG image bytes from the system clipboard as a Go-owned slice.
 // The underlying Rust OwnedBytes buffer is always released before returning.
 func (a *App) ClipboardReadPNG() ([]byte, error) {
-	ptr, err := a.appPtr("zako_clipboard_read_png")
+	ptr, release, err := a.acquireCall("zako_clipboard_read_png")
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	var out OwnedBytes
 	defer func() {
 		if out.Ptr != nil || out.Cap != 0 {
@@ -356,12 +368,30 @@ func (a *App) ClipboardReadPNG() ([]byte, error) {
 	return out.CopyBytes(), nil
 }
 
+// ClipboardFormats probes the available clipboard format categories as a
+// ClipboardFormat* bitmask without performing pipe I/O.
+func (a *App) ClipboardFormats() (uint32, error) {
+	ptr, release, err := a.acquireCall("zako_clipboard_formats")
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	var mask uint32
+	r1, _, _ := ffiCall(a.lib.syms.clipboardFormats, ptr, uintptr(unsafe.Pointer(&mask)))
+	runtime.KeepAlive(&mask)
+	if err := statusError("zako_clipboard_formats", Status(int32(r1))); err != nil {
+		return 0, err
+	}
+	return mask, nil
+}
+
 // ClipboardClear clears the system clipboard selection owned by this application.
 func (a *App) ClipboardClear() error {
-	ptr, err := a.appPtr("zako_clipboard_clear")
+	ptr, release, err := a.acquireCall("zako_clipboard_clear")
 	if err != nil {
 		return err
 	}
+	defer release()
 	r1, _, _ := ffiCall(a.lib.syms.clipboardClear, ptr)
 	return statusError("zako_clipboard_clear", Status(int32(r1)))
 }

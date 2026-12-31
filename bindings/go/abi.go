@@ -3,6 +3,7 @@
 package zakochan
 
 import (
+	"math"
 	"structs"
 	"unsafe"
 )
@@ -119,6 +120,19 @@ const (
 	TextInputNoInputMethod uint32 = 1 << 1
 	TextInputMultiline     uint32 = 1 << 2
 	TextInputSecure        uint32 = 1 << 3
+)
+
+// ClipboardFormatMask constants matching ZakoClipboardFormatMask.
+const (
+	ClipboardFormatText uint32 = 1 << 0
+	ClipboardFormatPNG  uint32 = 1 << 1
+)
+
+// FileDialogFlags constants matching ZakoFileDialogFlags.
+const (
+	FileDialogMultiple uint32 = 1 << 0
+	FileDialogFolders  uint32 = 1 << 1
+	FileDialogModal    uint32 = 1 << 2
 )
 
 // TextTraits keyboard/return/capitalize/autocorrect constants aligned with mygo/internal/platform.
@@ -313,6 +327,7 @@ const (
 	AppEventTerminating     uint32 = 4
 	AppEventThemeChanged    uint32 = 5
 	AppEventDisplaysChanged uint32 = 6
+	AppEventOpenFiles       uint32 = 7
 
 	AppEventFlagDark uint32 = 1 << 0
 )
@@ -394,7 +409,7 @@ func StrFromString(s string) Str {
 
 // String copies a borrowed Str into a Go string.
 func (s Str) String() string {
-	if s.Ptr == nil || s.Len == 0 {
+	if s.Ptr == nil || s.Len == 0 || uint64(s.Len) > uint64(math.MaxInt) {
 		return ""
 	}
 	return string(unsafe.Slice(s.Ptr, int(s.Len)))
@@ -424,7 +439,7 @@ type OwnedBytes struct {
 
 // CopyBytes copies an OwnedBytes buffer into a Go-owned byte slice.
 func (b OwnedBytes) CopyBytes() []byte {
-	if b.Ptr == nil || b.Len == 0 {
+	if b.Ptr == nil || b.Len == 0 || uint64(b.Len) > uint64(math.MaxInt) {
 		return nil
 	}
 	out := make([]byte, int(b.Len))
@@ -434,7 +449,7 @@ func (b OwnedBytes) CopyBytes() []byte {
 
 // String copies an OwnedBytes UTF-8 buffer into a Go string.
 func (b OwnedBytes) String() string {
-	if b.Ptr == nil || b.Len == 0 {
+	if b.Ptr == nil || b.Len == 0 || uint64(b.Len) > uint64(math.MaxInt) {
 		return ""
 	}
 	return string(unsafe.Slice(b.Ptr, int(b.Len)))
@@ -638,6 +653,26 @@ type AppConfig struct {
 	Flags      uint32
 	Name       Str
 	AppID      Str
+}
+
+type FileDialogConfig struct {
+	_           structs.HostLayout
+	StructSize  uint32
+	Flags       uint32
+	Title       Str
+	AcceptLabel Str
+	Directory   Str
+	DefaultName Str
+	FiltersSpec Str
+}
+
+type NotificationConfig struct {
+	_          structs.HostLayout
+	StructSize uint32
+	Flags      uint32
+	ID         Str
+	Title      Str
+	Body       Str
 }
 
 func boolU8(v bool) uint8 {

@@ -11,7 +11,7 @@ use crate::{
     RunGuard, ZakoApp, check_out_ptr, drain_pending_callbacks, ffi_catch_status, ffi_catch_u8,
     ffi_catch_u32, ffi_catch_void, map_wayland_err, read_aligned_ptr, read_sized_struct,
     read_zako_str, with_main_thread, with_main_thread_status, with_runtime, with_runtime_mut,
-    write_aligned_out,
+    write_aligned_out, zero_out_ptr,
 };
 
 #[unsafe(no_mangle)]
@@ -100,7 +100,7 @@ pub unsafe extern "C" fn zako_app_create(
     out_app: *mut *mut ZakoApp,
 ) -> ZakoStatus {
     ffi_catch_status(|| {
-        if let Err(code) = check_out_ptr(out_app) {
+        if let Err(code) = unsafe { write_aligned_out(out_app, std::ptr::null_mut()) } {
             return code;
         }
         let cfg = match unsafe { read_sized_struct(config) } {
@@ -340,16 +340,18 @@ pub unsafe extern "C" fn zako_screen_displays(
     app: *const ZakoApp,
     out_list: *mut ZakoDisplayList,
 ) -> ZakoStatus {
-    unsafe {
-        with_runtime(app, |rt| {
-            if let Err(code) = check_out_ptr(out_list) {
-                return code;
-            }
-            let displays = rt.displays();
-            match write_aligned_out(out_list, ZakoDisplayList::from_displays(&displays)) {
-                Ok(()) => ZAKO_OK,
-                Err(code) => code,
-            }
-        })
-    }
+    ffi_catch_status(|| {
+        if let Err(code) = unsafe { zero_out_ptr(out_list) } {
+            return code;
+        }
+        unsafe {
+            with_runtime(app, |rt| {
+                let displays = rt.displays();
+                match write_aligned_out(out_list, ZakoDisplayList::from_displays(&displays)) {
+                    Ok(()) => ZAKO_OK,
+                    Err(code) => code,
+                }
+            })
+        }
+    })
 }

@@ -129,8 +129,8 @@ pub const ZAKO_AUTOCORRECT_ON: u8 = 1;
 pub const ZAKO_AUTOCORRECT_OFF: u8 = 2;
 
 /* ZakoClipboardFormatMask */
-pub const ZAKO_CLIPBOARD_FORMAT_TEXT: u32 = zako_wayland::CLIPBOARD_FORMAT_TEXT;
-pub const ZAKO_CLIPBOARD_FORMAT_PNG: u32 = zako_wayland::CLIPBOARD_FORMAT_PNG;
+pub const ZAKO_CLIPBOARD_FORMAT_TEXT: u32 = zako_desktop::CLIPBOARD_FORMAT_TEXT;
+pub const ZAKO_CLIPBOARD_FORMAT_PNG: u32 = zako_desktop::CLIPBOARD_FORMAT_PNG;
 
 /* ZakoFileDialogFlags */
 pub const ZAKO_FILE_DIALOG_MULTIPLE: u32 = 1 << 0;

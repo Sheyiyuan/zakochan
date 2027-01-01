@@ -240,7 +240,8 @@ fn wayland_m3_wgpu_transparent_surface_live_present_and_resize() {
     use zako_present::wgpu_surface::{
         WaylandRawHandles, WgpuPixelFormat, WgpuPresentError, WgpuSurface, WgpuSurfaceConfig,
     };
-    use zako_wayland::{RuntimeConfig, WaylandRuntime, WindowCreateParams, win_flags};
+    use zako_runtime::wayland::WaylandRuntime;
+    use zako_runtime::{RuntimeConfig, WindowCreateParams, win_flags};
 
     if !std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
         return;
@@ -348,7 +349,8 @@ fn wayland_m3_wgpu_transparent_surface_live_present_and_resize() {
 fn wayland_m3_egl_window_and_context_live_swap() {
     use std::ptr::NonNull;
     use zako_present::egl_window::{WaylandEglContext, WaylandEglWindow};
-    use zako_wayland::{RuntimeConfig, WaylandRuntime, WindowCreateParams, win_flags};
+    use zako_runtime::wayland::WaylandRuntime;
+    use zako_runtime::{RuntimeConfig, WindowCreateParams, win_flags};
 
     if !std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
         return;

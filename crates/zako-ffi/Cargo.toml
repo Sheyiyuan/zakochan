@@ -1,22 +1,25 @@
 [package]
 name = "zako-ffi"
+publish = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "C ABI v0 shared library (libzakochan.so) for zakochan"
 
 [lib]
 name = "zakochan"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [features]
 default = ["shm"]
-shm = ["zako-present/shm"]
-wgpu = ["zako-present/wgpu"]
-egl = ["zako-present/egl", "zako-wayland/egl"]
+shm = ["zako-present/shm", "zako_runtime/shm"]
+wgpu = ["zako-present/wgpu", "zako_runtime/wgpu"]
+egl = ["zako-present/egl", "zako_runtime/egl"]
 
 [dependencies]
+zako_runtime = { workspace = true, features = ["shm", "wayland", "x11"] }
 zako-core.workspace = true
 zako-present.workspace = true
 zako-desktop.workspace = true
-zako-wayland.workspace = true
-zako-x11.workspace = true

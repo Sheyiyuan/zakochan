@@ -14,6 +14,45 @@ use crate::{
     with_runtime_mut, write_aligned_out, zero_out_ptr,
 };
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_BACKEND_OVERRIDE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestBackendGuard {
+    prev: Option<String>,
+}
+
+#[cfg(test)]
+impl TestBackendGuard {
+    pub(crate) fn set(val: &str) -> Self {
+        let prev = TEST_BACKEND_OVERRIDE.with(|cell| cell.borrow_mut().replace(val.to_owned()));
+        Self { prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestBackendGuard {
+    fn drop(&mut self) {
+        TEST_BACKEND_OVERRIDE.with(|cell| {
+            *cell.borrow_mut() = self.prev.take();
+        });
+    }
+}
+
+fn create_backend_runtime(
+    config: RuntimeConfig,
+) -> Result<(BackendRuntime, zako_desktop::ControlHandle), zako_desktop::RuntimeError> {
+    #[cfg(test)]
+    if let Some(raw) = TEST_BACKEND_OVERRIDE.with(|cell| cell.borrow().clone()) {
+        let pref = zako_runtime::BackendPreference::parse(Some(&raw))?;
+        return BackendRuntime::new_with_preference(config, pref);
+    }
+    BackendRuntime::new(config)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn zako_abi_version() -> u32 {
     ffi_catch_u32(|| ZAKO_ABI_VERSION)
@@ -135,7 +174,7 @@ pub unsafe extern "C" fn zako_app_create(
             Err(code) => return code,
         };
 
-        let (runtime, control) = match BackendRuntime::new(RuntimeConfig {
+        let (runtime, control) = match create_backend_runtime(RuntimeConfig {
             name,
             app_id,
             flags: cfg.flags,

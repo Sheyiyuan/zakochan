@@ -3,6 +3,12 @@ name = "zako-x11"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Pure-Rust X11 shell runtime via x11rb RustConnection (zero libX11/libxcb, ARGB32, MIT-SHM, SHAPE, RandR, Xdnd, Fcitx5 D-Bus IME)"
+keywords = ["x11", "x11rb", "linux", "gui", "ime"]
+categories = ["gui", "os::linux-apis"]
 
 [dependencies]
 zako-core.workspace = true

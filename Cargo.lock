@@ -1870,8 +1870,7 @@ dependencies = [
  "zako-core",
  "zako-desktop",
  "zako-present",
- "zako-wayland",
- "zako-x11",
+ "zakochan",
 ]
 
 [[package]]
@@ -1915,6 +1914,17 @@ dependencies = [
  "zako-desktop",
  "zako-present",
  "zbus",
+]
+
+[[package]]
+name = "zakochan"
+version = "0.1.0"
+dependencies = [
+ "zako-core",
+ "zako-desktop",
+ "zako-present",
+ "zako-wayland",
+ "zako-x11",
 ]
 
 [[package]]

@@ -63,7 +63,10 @@ jobs:
 
       - name: Rust feature matrix check (--locked)
         run: |
-          cargo check --locked --no-default-features -p zako-present -p zako-desktop -p zako-wayland -p zako-x11 -p zako-ffi
+          cargo check --locked --no-default-features -p zako-present -p zako-desktop -p zako-wayland -p zako-x11 -p zakochan -p zako-ffi
+          cargo check --locked -p zakochan --no-default-features --features shm,wayland
+          cargo check --locked -p zakochan --no-default-features --features shm,x11
+          cargo check --locked -p zakochan --all-features
           cargo check --locked -p zako-present --no-default-features --features wgpu
           cargo check --locked -p zako-present --no-default-features --features egl
           cargo check --locked -p zako-wayland --features egl

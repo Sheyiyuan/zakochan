@@ -3,6 +3,12 @@ name = "zako-wayland"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Zero-GTK native Wayland shell runtime (layer-shell, xdg-shell, fractional scale, text-input-v3, wl_shm, optional wl_egl_window)"
+keywords = ["wayland", "layer-shell", "linux", "gui", "ime"]
+categories = ["gui", "os::linux-apis"]
 
 [features]
 default = []

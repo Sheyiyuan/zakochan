@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::abi::*;
-use crate::backend::{BackendPreference, TestBackendGuard, parse_backend_preference};
+use crate::app::TestBackendGuard;
 use crate::*;
+use zako_runtime::{BackendKind, BackendPreference, parse_backend_preference};
 
 #[test]
 fn backend_preference_parser_validates_all_modes() {
@@ -94,8 +95,12 @@ fn live_x11_end_to_end_window_shm_flyout_clipboard_and_fcitx5() {
     {
         let app_ref = unsafe { &*app };
         let rt = app_ref.try_runtime().unwrap();
-        assert!(rt.is_x11(), "expected X11 backend when ZAKO_BACKEND=x11");
-        if let BackendRuntime::X11(x11) = &*rt {
+        assert_eq!(
+            rt.backend_kind(),
+            BackendKind::X11,
+            "expected X11 backend when ZAKO_BACKEND=x11"
+        );
+        if let Some(x11) = rt.as_x11() {
             let deadline = Instant::now() + Duration::from_millis(300);
             while !x11.has_fcitx5_ime() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));

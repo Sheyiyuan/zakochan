@@ -1,0 +1,26 @@
+[package]
+name = "zakochan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Zero-GTK, zero-libX11 native Linux desktop shell runtime with Wayland and pure-Rust X11 backends"
+keywords = ["wayland", "x11", "linux", "gui", "desktop"]
+categories = ["gui", "os::linux-apis"]
+
+[features]
+default = ["shm", "wayland", "x11"]
+shm = ["zako-present/shm"]
+wayland = ["dep:zako-wayland"]
+x11 = ["dep:zako-x11"]
+wgpu = ["zako-present/wgpu"]
+egl = ["zako-present/egl", "zako-wayland?/egl"]
+
+[dependencies]
+zako-core.workspace = true
+zako-present.workspace = true
+zako-desktop.workspace = true
+zako-wayland = { workspace = true, optional = true }
+zako-x11 = { workspace = true, optional = true }

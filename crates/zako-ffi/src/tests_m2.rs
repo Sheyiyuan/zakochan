@@ -8,7 +8,7 @@ use zako_core::{
     Modifiers,
     input::{Key, PointerKind},
 };
-use zako_wayland::{AppEvent, SurfaceEventData};
+use zako_desktop::{AppEvent, SurfaceEventData};
 
 use crate::dispatch::{dispatch_app_callback, dispatch_surface_callback};
 

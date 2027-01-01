@@ -9,7 +9,6 @@
 
 pub mod abi;
 pub mod app;
-mod backend;
 mod dispatch;
 pub mod portal;
 pub mod surface;
@@ -43,7 +42,7 @@ use std::thread::{self, ThreadId};
 
 use zako_desktop::{ControlHandle, RuntimeError};
 
-pub(crate) use backend::BackendRuntime;
+pub(crate) use zako_runtime::Runtime as BackendRuntime;
 
 /// Opaque runtime application state owned by `zako-ffi`.
 ///

@@ -9,12 +9,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use calloop::{
-    EventLoop, Interest, Mode, PostAction,
-    channel::Event as ChannelEvent,
-    generic::Generic,
-    ping,
-};
+#[cfg(any(feature = "tray", feature = "portal", feature = "ime-dbus"))]
+use calloop::channel::Event as ChannelEvent;
+use calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic, ping};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::randr::{self, ConnectionExt as _, NotifyMask};
 use x11rb::protocol::shape;
@@ -22,11 +19,14 @@ use x11rb::protocol::xkb::{self, BoolCtrl, ConnectionExt as _, PerClientFlag};
 use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _, EventMask};
 use x11rb::resource_manager;
 use x11rb::rust_connection::RustConnection;
-use zako_core::{CursorShape, DisplayInfo, InputRegion, Modifiers, Rect, Size};
+use zako_core::{CursorShape, DisplayInfo, InputRegion, KeyboardInteractivity, Modifiers, Rect, Size};
+#[cfg(feature = "portal")]
+use zako_desktop::{PortalWorker, theme};
+#[cfg(feature = "tray")]
+use zako_desktop::{TrayChannelMsg, TrayHandle};
 use zako_desktop::{
-    AppEvent, ControlHandle, PendingEvent, PixelFormat, PortalWorker, ResizeEdge, RuntimeConfig,
-    RuntimeError, SurfaceMetrics, TextInputParams, TrayChannelMsg, TrayHandle, TrayCreateParams,
-    WindowCreateParams, theme,
+    AppEvent, ControlHandle, PendingEvent, PixelFormat, ResizeEdge, RuntimeConfig, RuntimeError,
+    SurfaceMetrics, TextInputParams, WindowCreateParams,
 };
 
 use crate::atoms::Atoms;
@@ -35,6 +35,7 @@ use crate::cursor::X11CursorCache;
 use crate::display::{enumerate_displays, resolve_scale_factor};
 use crate::dnd::XdndState;
 use crate::event_loop::X11State;
+#[cfg(feature = "ime-dbus")]
 use crate::ime::{Fcitx5ImeWorker, FcitxImeEvent};
 use crate::input::{ClickTracker, X11Keymap};
 use crate::surface::probe_mit_shm;
@@ -73,11 +74,13 @@ fn enable_detectable_auto_repeat<C: Connection>(conn: &C) {
 }
 
 /// Main-thread pure-Rust X11 runtime combining `calloop`, `x11rb::RustConnection`,
-/// direct Fcitx5 D-Bus IME (`zbus`), `ksni`, and `ashpd`.
+/// and optional Fcitx5 D-Bus IME (`zbus`), `ksni`, and `ashpd` services.
 pub struct X11Runtime {
     event_loop: EventLoop<'static, X11State>,
     pub(crate) state: X11State,
+    #[cfg(feature = "portal")]
     portal_worker: Arc<PortalWorker>,
+    #[cfg(feature = "portal")]
     theme_watcher: theme::ThemeWatcherHandle,
     quit_requested: Arc<AtomicBool>,
     ready_emitted: bool,
@@ -143,8 +146,11 @@ impl X11Runtime {
 
         let (dispatch_ping, ping_source) = ping::make_ping()
             .map_err(|err| RuntimeError::Backend(format!("calloop ping init failed: {err}")))?;
+        #[cfg(feature = "tray")]
         let (tray_tx, tray_rx) = calloop::channel::channel::<TrayChannelMsg>();
+        #[cfg(feature = "portal")]
         let (theme_tx, theme_rx) = calloop::channel::channel::<bool>();
+        #[cfg(feature = "ime-dbus")]
         let (ime_tx, ime_rx) = calloop::channel::channel::<FcitxImeEvent>();
 
         let app_id = if config.app_id.is_empty() {
@@ -153,8 +159,13 @@ impl X11Runtime {
             config.app_id
         };
 
+        #[cfg(feature = "portal")]
         let portal_worker = Arc::new(PortalWorker::spawn());
+        #[cfg(feature = "portal")]
         let initial_dark = portal_worker.probe_initial_dark(theme::PORTAL_PROBE_TIMEOUT);
+        #[cfg(not(feature = "portal"))]
+        let initial_dark = false;
+        #[cfg(feature = "ime-dbus")]
         let ime_worker = Fcitx5ImeWorker::spawn(app_id.clone(), ime_tx);
 
         let x11_source = Generic::new(X11FdSource(Arc::clone(&conn)), Interest::READ, Mode::Level);
@@ -183,6 +194,7 @@ impl X11Runtime {
             })
             .map_err(|err| RuntimeError::Backend(format!("ping source insert failed: {err}")))?;
 
+        #[cfg(feature = "tray")]
         loop_handle
             .insert_source(tray_rx, |evt, _, s| {
                 if let ChannelEvent::Msg(msg) = evt
@@ -196,6 +208,7 @@ impl X11Runtime {
             })
             .map_err(|err| RuntimeError::Backend(format!("tray channel insert failed: {err}")))?;
 
+        #[cfg(feature = "portal")]
         loop_handle
             .insert_source(theme_rx, |evt, _, s| {
                 if let ChannelEvent::Msg(is_dark) = evt
@@ -207,6 +220,7 @@ impl X11Runtime {
             })
             .map_err(|err| RuntimeError::Backend(format!("theme channel insert failed: {err}")))?;
 
+        #[cfg(feature = "ime-dbus")]
         loop_handle
             .insert_source(ime_rx, |evt, _, s| {
                 if let ChannelEvent::Msg(ime_ev) = evt {
@@ -215,6 +229,7 @@ impl X11Runtime {
             })
             .map_err(|err| RuntimeError::Backend(format!("ime channel insert failed: {err}")))?;
 
+        #[cfg(feature = "portal")]
         let theme_watcher = theme::spawn_theme_watcher(theme_tx);
         let quit_requested = Arc::new(AtomicBool::new(false));
         let control = ControlHandle::new(dispatch_ping, loop_signal, Arc::clone(&quit_requested));
@@ -233,6 +248,7 @@ impl X11Runtime {
             frame_timer_armed: false,
             app_id,
             activation_token: None,
+            next_activation_request_id: 1,
             is_dark: initial_dark,
             scale_factor,
             displays,
@@ -250,11 +266,17 @@ impl X11Runtime {
             has_root_pointer_px: false,
             pointer_window_id: None,
             focused_window_id: None,
+            #[cfg(feature = "ime-dbus")]
             ime_worker,
+            #[cfg(feature = "ime-dbus")]
             ime_active_window: None,
+            #[cfg(feature = "ime-dbus")]
             ime_has_preedit: false,
+            #[cfg(feature = "tray")]
             trays: HashMap::new(),
+            #[cfg(feature = "tray")]
             next_tray_id: 1,
+            #[cfg(feature = "tray")]
             tray_tx,
             pending_events: VecDeque::new(),
             quit_pending: false,
@@ -266,13 +288,27 @@ impl X11Runtime {
             Self {
                 event_loop,
                 state,
+                #[cfg(feature = "portal")]
                 portal_worker,
+                #[cfg(feature = "portal")]
                 theme_watcher,
                 quit_requested,
                 ready_emitted: false,
             },
             control,
         ))
+    }
+
+    /// Always `false` on X11: X11 does not implement Wayland `zwlr_layer_shell_v1`
+    /// (layer windows are emulated via EWMH `_NET_WM_WINDOW_TYPE` / `_NET_WM_STATE_ABOVE`
+    /// and Motif frameless hints).
+    pub fn has_layer_shell(&self) -> bool {
+        false
+    }
+
+    /// Always `false` on X11: X11 does not implement Wayland `xdg_activation_v1`.
+    pub fn has_activation(&self) -> bool {
+        false
     }
 
     /// True if MIT-SHM extension is active on this X11 connection.
@@ -287,7 +323,14 @@ impl X11Runtime {
 
     /// True if the Fcitx5 D-Bus IME worker has established an active InputContext.
     pub fn has_fcitx5_ime(&self) -> bool {
-        self.state.ime_worker.is_available()
+        #[cfg(feature = "ime-dbus")]
+        {
+            self.state.ime_worker.is_available()
+        }
+        #[cfg(not(feature = "ime-dbus"))]
+        {
+            false
+        }
     }
 
     pub fn ensure_ready_queued(&mut self) {
@@ -391,6 +434,36 @@ impl X11Runtime {
         self.state.activation_token.take()
     }
 
+    /// Request an asynchronous activation token. X11 does not use
+    /// `xdg_activation_v1`, so this validates `app_id` (rejecting embedded NUL
+    /// bytes) and `window_id`, then immediately queues
+    /// `AppEvent::ActivationToken { request_id, token: None }` to keep
+    /// cross-backend callers uniform.
+    pub fn request_activation_token(
+        &mut self,
+        window_id: u64,
+        app_id: Option<&str>,
+    ) -> Result<u64, RuntimeError> {
+        if app_id.is_some_and(|s| s.contains('\0')) {
+            return Err(RuntimeError::InvalidArg(
+                "app_id must not contain NUL bytes".into(),
+            ));
+        }
+        if !self.state.windows.contains_key(&window_id) {
+            return Err(RuntimeError::NotFound);
+        }
+        let request_id = self.state.next_activation_request_id.max(1);
+        let next = request_id.wrapping_add(1);
+        self.state.next_activation_request_id = if next == 0 { 1 } else { next };
+        self.state
+            .push_event(PendingEvent::App(AppEvent::ActivationToken {
+                request_id,
+                token: None,
+            }));
+        Ok(request_id)
+    }
+
+    #[cfg(feature = "portal")]
     pub fn portal_worker(&self) -> Arc<PortalWorker> {
         Arc::clone(&self.portal_worker)
     }
@@ -507,6 +580,18 @@ impl X11Runtime {
         always_on_top: bool,
     ) -> Result<(), RuntimeError> {
         self.state.set_always_on_top(window_id, always_on_top)
+    }
+
+    /// Dynamically update keyboard interactivity on an X11 layer window,
+    /// requesting focus via `_NET_ACTIVE_WINDOW` when switching to `Exclusive`
+    /// while visible.
+    pub fn set_layer_keyboard_interactivity(
+        &mut self,
+        window_id: u64,
+        mode: KeyboardInteractivity,
+    ) -> Result<(), RuntimeError> {
+        self.state
+            .set_layer_keyboard_interactivity(window_id, mode)
     }
 
     pub fn set_window_skip_taskbar(
@@ -683,90 +768,23 @@ impl X11Runtime {
             .clipboard
             .clear(&*self.state.conn, &self.state.atoms)
     }
-
-    // ── Tray Operations ─────────────────────────────────────────────────────
-
-    pub fn create_tray(&mut self, params: TrayCreateParams) -> Result<u64, RuntimeError> {
-        let tray_id = self.state.next_tray_id;
-        self.state.next_tray_id = self.state.next_tray_id.saturating_add(1);
-        let handle = TrayHandle::spawn(tray_id, params, self.state.tray_tx.clone())?;
-        self.state.trays.insert(tray_id, handle);
-        Ok(tray_id)
-    }
-
-    pub fn destroy_tray(&mut self, tray_id: u64) -> Result<(), RuntimeError> {
-        let Some(mut handle) = self.state.trays.remove(&tray_id) else {
-            return Err(RuntimeError::NotFound);
-        };
-        handle.shutdown();
-        self.state
-            .pending_events
-            .retain(|ev| !matches!(ev, PendingEvent::Tray { tray_id: id, .. } if *id == tray_id));
-        Ok(())
-    }
-
-    pub fn set_tray_tooltip(&self, tray_id: u64, tooltip: String) -> Result<(), RuntimeError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(RuntimeError::NotFound);
-        };
-        handle.set_tooltip(tooltip);
-        Ok(())
-    }
-
-    pub fn set_tray_title(&self, tray_id: u64, title: String) -> Result<(), RuntimeError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(RuntimeError::NotFound);
-        };
-        handle.set_title(title);
-        Ok(())
-    }
-
-    pub fn set_tray_visible(&self, tray_id: u64, visible: bool) -> Result<(), RuntimeError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(RuntimeError::NotFound);
-        };
-        handle.set_visible(visible);
-        Ok(())
-    }
-
-    pub fn set_tray_activatable(&self, tray_id: u64, activatable: bool) -> Result<(), RuntimeError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(RuntimeError::NotFound);
-        };
-        handle.set_activatable(activatable);
-        Ok(())
-    }
-
-    pub fn set_tray_menu_json(&self, tray_id: u64, menu_json: &str) -> Result<(), RuntimeError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(RuntimeError::NotFound);
-        };
-        handle.set_menu_json(menu_json)
-    }
-
-    pub fn set_tray_icon_rgba(
-        &self,
-        tray_id: u64,
-        pixels: Option<&[u8]>,
-        width: u32,
-        height: u32,
-        format: PixelFormat,
-    ) -> Result<(), RuntimeError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(RuntimeError::NotFound);
-        };
-        handle.set_icon_rgba(pixels, width, height, format)
-    }
 }
 
 impl Drop for X11Runtime {
     fn drop(&mut self) {
-        self.portal_worker.shutdown();
-        self.theme_watcher.shutdown();
+        #[cfg(feature = "portal")]
+        {
+            self.portal_worker.shutdown();
+            self.theme_watcher.shutdown();
+        }
+        #[cfg(feature = "ime-dbus")]
         self.state.ime_worker.shutdown();
-        let trays: Vec<TrayHandle> = self.state.trays.drain().map(|(_, h)| h).collect();
-        for mut h in trays {
-            h.shutdown();
+        #[cfg(feature = "tray")]
+        {
+            let trays: Vec<TrayHandle> = self.state.trays.drain().map(|(_, h)| h).collect();
+            for mut h in trays {
+                h.shutdown();
+            }
         }
         let ids: Vec<u64> = self.state.windows.keys().copied().collect();
         for id in ids {

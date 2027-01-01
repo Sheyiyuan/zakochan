@@ -13,9 +13,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# `rust-version` is intentionally omitted until CI tests an explicit MSRV:
-# this workspace uses Rust 2024 edition (`>= 1.85`), `is_multiple_of` (`>= 1.87`),
-# and `str::{floor_char_boundary, ceil_char_boundary}` (`>= 1.91`).
+rust-version = "1.91"
 license = "MIT OR Apache-2.0"
 authors = ["Sheyiyuan"]
 repository = "https://github.com/Sheyiyuan/zakochan"
@@ -23,9 +21,9 @@ repository = "https://github.com/Sheyiyuan/zakochan"
 [workspace.dependencies]
 zako-core = { version = "0.1.0", path = "crates/zako-core" }
 zako-present = { version = "0.1.0", path = "crates/zako-present", default-features = false }
-zako-desktop = { version = "0.1.0", path = "crates/zako-desktop" }
-zako-wayland = { version = "0.1.0", path = "crates/zako-wayland" }
-zako-x11 = { version = "0.1.0", path = "crates/zako-x11" }
+zako-desktop = { version = "0.1.0", path = "crates/zako-desktop", default-features = false }
+zako-wayland = { version = "0.1.0", path = "crates/zako-wayland", default-features = false }
+zako-x11 = { version = "0.1.0", path = "crates/zako-x11", default-features = false }
 zako_runtime = { package = "zakochan", version = "0.1.0", path = "crates/zakochan", default-features = false }
 
 [profile.release]

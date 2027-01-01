@@ -14,6 +14,7 @@ pub const DOUBLE_CLICK_MAX_MS: u64 = 300;
 pub const DOUBLE_CLICK_MAX_DIST: f64 = 6.0;
 
 /// Logical key identifiers aligned 1:1 with `mygo/internal/platform.Key`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum Key {
@@ -152,6 +153,7 @@ pub enum PointerKind {
     Touch = 2,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum MouseButton {
@@ -172,6 +174,7 @@ pub enum ScrollPhase {
     Canceled = 4,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerEventKind {
     Move,

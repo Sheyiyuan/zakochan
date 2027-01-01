@@ -7,8 +7,10 @@ use x11rb::protocol::xproto::{
     Window,
 };
 use zako_core::{CursorShape, DisplayInfo, InputRegion, Rect, Size};
+#[cfg(feature = "ime-dbus")]
+use zako_desktop::TextInputParams;
 use zako_desktop::{
-    FlyoutAlign, FlyoutCreateParams, FlyoutSide, LayerCreateParams, TextInputParams, anchor_flags,
+    FlyoutAlign, FlyoutCreateParams, FlyoutSide, LayerCreateParams, anchor_flags,
 };
 
 use crate::surface::X11SurfaceState;
@@ -115,6 +117,7 @@ pub struct X11ManagedWindow {
     pub flags: u32,
     pub title: String,
     pub bounds: Rect,
+    #[cfg(feature = "ime-dbus")]
     pub root_origin_px: (i32, i32),
     pub has_explicit_position: bool,
     pub min_size: Size,
@@ -134,6 +137,7 @@ pub struct X11ManagedWindow {
     pub parent_window_id: Option<u64>,
     pub child_popups: Vec<u64>,
     pub surface: X11SurfaceState,
+    #[cfg(feature = "ime-dbus")]
     pub text_input: Option<TextInputParams>,
     pub override_redirect: bool,
 }
@@ -410,6 +414,7 @@ mod tests {
             exclusive_zone: 0,
             margins: [0, 16, 20, 0],
             keyboard: KeyboardInteractivity::OnDemand,
+            fallback_toplevel: false,
         };
         let rect = compute_layer_x11_bounds(&layer, wa, Rect::new(0, 0, 300, 120));
         assert_eq!(

@@ -5,13 +5,16 @@
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{self, SK, SO};
 use x11rb::protocol::xproto::{
-    Atom, CLIENT_MESSAGE_EVENT, ClientMessageData, ClientMessageEvent, ClipOrdering,
+    Atom, AtomEnum, CLIENT_MESSAGE_EVENT, ClientMessageData, ClientMessageEvent, ClipOrdering,
     ConnectionExt as _, EventMask, InputFocus, PropMode, Rectangle, Window,
 };
 use x11rb::wrapper::ConnectionExt as _;
-use zako_core::InputRegion;
+use zako_core::{InputRegion, KeyboardInteractivity, Rect, Size};
+#[cfg(feature = "ime-dbus")]
 use zako_core::input::{is_direct_text_allowed, xkb_keysym_to_key};
-use zako_desktop::{PendingEvent, ResizeEdge, RuntimeError, SurfaceEventData, TextInputParams};
+use zako_desktop::{ResizeEdge, RuntimeError, TextInputParams};
+#[cfg(feature = "ime-dbus")]
+use zako_desktop::{PendingEvent, SurfaceEventData};
 
 use crate::atoms::{
     NET_WM_MOVERESIZE_MOVE, NET_WM_MOVERESIZE_SIZE_BOTTOM, NET_WM_MOVERESIZE_SIZE_BOTTOMLEFT,
@@ -21,19 +24,67 @@ use crate::atoms::{
 };
 use crate::display::logical_to_px;
 use crate::event_loop::X11State;
+#[cfg(feature = "ime-dbus")]
 use crate::ime::{
     FcitxImeEvent, compute_delete_surrounding_byte_range, fcitx_key_state_to_modifiers,
     text_input_to_fcitx_capability,
 };
+#[cfg(feature = "ime-dbus")]
 use crate::input::keysym_to_utf8;
-use crate::window::opacity_to_cardinal;
+use crate::window::{X11WindowKind, opacity_to_cardinal};
+
+const WM_SIZE_HINTS_US_POSITION: u32 = 1 << 0;
+const WM_SIZE_HINTS_P_POSITION: u32 = 1 << 2;
+const WM_SIZE_HINTS_P_MIN_SIZE: u32 = 1 << 4;
+const WM_SIZE_HINTS_P_MAX_SIZE: u32 = 1 << 5;
 
 impl X11State {
-    pub fn focus_window(&mut self, window_id: u64) -> Result<(), RuntimeError> {
-        let Some(win) = self.windows.get(&window_id) else {
-            return Err(RuntimeError::NotFound);
-        };
-        let xid = win.xid;
+    pub(crate) fn apply_size_hints_raw(
+        &self,
+        xid: Window,
+        bounds: Rect,
+        min_size: Size,
+        max_size: Size,
+        resizable: bool,
+        explicit_position: bool,
+    ) {
+        let mut hints = [0u32; 18];
+        let mut flags = 0u32;
+        if explicit_position {
+            flags |= WM_SIZE_HINTS_P_POSITION | WM_SIZE_HINTS_US_POSITION;
+            hints[1] = logical_to_px(bounds.x, self.scale_factor) as u32;
+            hints[2] = logical_to_px(bounds.y, self.scale_factor) as u32;
+        }
+        if !resizable {
+            let pw = logical_to_px(bounds.width, self.scale_factor).max(1) as u32;
+            let ph = logical_to_px(bounds.height, self.scale_factor).max(1) as u32;
+            flags |= WM_SIZE_HINTS_P_MIN_SIZE | WM_SIZE_HINTS_P_MAX_SIZE;
+            hints[5] = pw;
+            hints[6] = ph;
+            hints[7] = pw;
+            hints[8] = ph;
+        } else {
+            if min_size.width > 0 || min_size.height > 0 {
+                flags |= WM_SIZE_HINTS_P_MIN_SIZE;
+                hints[5] = logical_to_px(min_size.width as i32, self.scale_factor).max(1) as u32;
+                hints[6] = logical_to_px(min_size.height as i32, self.scale_factor).max(1) as u32;
+            }
+            if max_size.width > 0 || max_size.height > 0 {
+                flags |= WM_SIZE_HINTS_P_MAX_SIZE;
+                hints[7] = logical_to_px(max_size.width as i32, self.scale_factor).max(1) as u32;
+                hints[8] = logical_to_px(max_size.height as i32, self.scale_factor).max(1) as u32;
+            }
+        }
+        hints[0] = flags;
+        let _ = self.conn.change_property32(
+            PropMode::REPLACE,
+            xid,
+            AtomEnum::WM_NORMAL_HINTS,
+            AtomEnum::WM_SIZE_HINTS,
+            &hints,
+        );
+    }
+    pub(crate) fn send_net_active_window(&self, xid: Window) {
         let ev = ClientMessageEvent {
             response_type: CLIENT_MESSAGE_EVENT,
             format: 32,
@@ -48,6 +99,14 @@ impl X11State {
             EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
             ev,
         );
+    }
+
+    pub fn focus_window(&mut self, window_id: u64) -> Result<(), RuntimeError> {
+        let Some(win) = self.windows.get(&window_id) else {
+            return Err(RuntimeError::NotFound);
+        };
+        let xid = win.xid;
+        self.send_net_active_window(xid);
         let _ = self
             .conn
             .set_input_focus(InputFocus::POINTER_ROOT, xid, x11rb::CURRENT_TIME);
@@ -152,6 +211,44 @@ impl X11State {
         let xid = win.xid;
         let visible = win.visible;
         self.send_net_wm_state(xid, visible, always_on_top, self.atoms._NET_WM_STATE_ABOVE, 0);
+        Ok(())
+    }
+
+    pub fn set_layer_keyboard_interactivity(
+        &mut self,
+        window_id: u64,
+        mode: KeyboardInteractivity,
+    ) -> Result<(), RuntimeError> {
+        let (xid, visible, focusable) = {
+            let Some(win) = self.windows.get_mut(&window_id) else {
+                return Err(RuntimeError::NotFound);
+            };
+            match &mut win.kind {
+                X11WindowKind::Layer(l) => {
+                    l.keyboard = mode;
+                    win.focusable = !matches!(mode, KeyboardInteractivity::None);
+                    (win.xid, win.visible, win.focusable)
+                }
+                X11WindowKind::Toplevel | X11WindowKind::Flyout(_) => {
+                    return Err(RuntimeError::Unsupported(
+                        "set_layer_keyboard_interactivity is only supported on layer windows"
+                            .into(),
+                    ));
+                }
+            }
+        };
+        let hints: [u32; 9] = [1, u32::from(focusable), 0, 0, 0, 0, 0, 0, 0];
+        let _ = self.conn.change_property32(
+            PropMode::REPLACE,
+            xid,
+            AtomEnum::WM_HINTS,
+            AtomEnum::WM_HINTS,
+            &hints,
+        );
+        if visible && mode == KeyboardInteractivity::Exclusive {
+            self.send_net_active_window(xid);
+        }
+        let _ = self.conn.flush();
         Ok(())
     }
 
@@ -399,14 +496,22 @@ impl X11State {
         let Some(win) = self.windows.get_mut(&window_id) else {
             return Err(RuntimeError::NotFound);
         };
-        win.text_input = Some(params);
-        if self.focused_window_id == Some(window_id) {
-            self.sync_ime_for_focused_window();
+        #[cfg(feature = "ime-dbus")]
+        {
+            win.text_input = Some(params);
+            if self.focused_window_id == Some(window_id) {
+                self.sync_ime_for_focused_window();
+            }
+        }
+        #[cfg(not(feature = "ime-dbus"))]
+        {
+            let _ = (win, params);
         }
         Ok(())
     }
 
     /// Refresh Fcitx5 cursor rectangle using accurate physical root coordinates.
+    #[cfg(feature = "ime-dbus")]
     pub(crate) fn update_ime_cursor_rect(&mut self, wid: u64) {
         if !self.ime_worker.is_available() {
             return;
@@ -437,37 +542,41 @@ impl X11State {
     }
 
     pub(crate) fn sync_ime_for_focused_window(&mut self) {
-        let Some(wid) = self.focused_window_id else {
-            self.deactivate_ime();
-            return;
-        };
-        let Some(params) = self.windows.get(&wid).and_then(|w| w.text_input.clone()) else {
-            self.deactivate_ime();
-            return;
-        };
+        #[cfg(feature = "ime-dbus")]
+        {
+            let Some(wid) = self.focused_window_id else {
+                self.deactivate_ime();
+                return;
+            };
+            let Some(params) = self.windows.get(&wid).and_then(|w| w.text_input.clone()) else {
+                self.deactivate_ime();
+                return;
+            };
 
-        if !params.active || params.no_input_method {
-            self.deactivate_ime();
-            return;
-        }
-
-        if self.ime_worker.is_available() {
-            let caps = text_input_to_fcitx_capability(&params);
-            self.ime_worker.set_capability(caps);
-            if self.ime_active_window != Some(wid) {
-                self.ime_worker.focus_in();
-                self.ime_active_window = Some(wid);
+            if !params.active || params.no_input_method {
+                self.deactivate_ime();
+                return;
             }
-            self.update_ime_cursor_rect(wid);
-            self.ime_worker.set_surrounding_text(
-                &params.surrounding_text,
-                params.cursor_byte,
-                params.anchor_byte,
-            );
+
+            if self.ime_worker.is_available() {
+                let caps = text_input_to_fcitx_capability(&params);
+                self.ime_worker.set_capability(caps);
+                if self.ime_active_window != Some(wid) {
+                    self.ime_worker.focus_in();
+                    self.ime_active_window = Some(wid);
+                }
+                self.update_ime_cursor_rect(wid);
+                self.ime_worker.set_surrounding_text(
+                    &params.surrounding_text,
+                    params.cursor_byte,
+                    params.anchor_byte,
+                );
+            }
         }
     }
 
     pub(crate) fn deactivate_ime(&mut self) {
+        #[cfg(feature = "ime-dbus")]
         if let Some(wid) = self.ime_active_window.take() {
             if self.ime_has_preedit {
                 self.ime_has_preedit = false;
@@ -488,6 +597,7 @@ impl X11State {
     }
 
     /// Dispatch an asynchronous Fcitx5 D-Bus IME signal on the main thread.
+    #[cfg(feature = "ime-dbus")]
     pub fn handle_ime_event(&mut self, ev: FcitxImeEvent) {
         match ev {
             FcitxImeEvent::Connected => {

@@ -2,6 +2,7 @@
 name = "zako-wayland"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -10,14 +11,20 @@ description = "Zero-GTK native Wayland shell runtime (layer-shell, xdg-shell, fr
 keywords = ["wayland", "layer-shell", "linux", "gui", "ime"]
 categories = ["gui", "os::linux-apis"]
 
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu"]
+
 [features]
-default = []
+default = ["tray", "portal"]
+tray = ["zako-desktop/tray"]
+portal = ["zako-desktop/portal"]
 egl = ["zako-present/egl"]
 
 [dependencies]
 zako-core.workspace = true
 zako-present.workspace = true
-zako-desktop.workspace = true
+zako-desktop = { workspace = true, default-features = false }
 
 smithay-client-toolkit = "0.20"
 wayland-client = { version = "0.31", features = ["system"] }

@@ -296,10 +296,10 @@ impl WaylandState {
             }
         }
         if let Some(token) = self.activation_token.take()
-            && let Some(activation) = &self.activation_state
+            && let Some(activation) = self.activation_state.as_ref().and_then(|g| g.get().ok())
             && let Some(wl_surf) = win.wl_surface()
         {
-            activation.activate::<Self>(wl_surf, token);
+            activation.activate(token, wl_surf);
         }
         let _ = self.conn.flush();
         Ok(())

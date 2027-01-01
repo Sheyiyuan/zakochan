@@ -2,6 +2,7 @@
 name = "zakochan"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -10,17 +11,24 @@ description = "Zero-GTK, zero-libX11 native Linux desktop shell runtime with Way
 keywords = ["wayland", "x11", "linux", "gui", "desktop"]
 categories = ["gui", "os::linux-apis"]
 
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu"]
+
 [features]
-default = ["shm", "wayland", "x11"]
+default = ["shm", "wayland", "x11", "tray", "portal", "ime-dbus"]
 shm = ["zako-present/shm"]
 wayland = ["dep:zako-wayland"]
 x11 = ["dep:zako-x11"]
+tray = ["zako-desktop/tray", "zako-wayland?/tray", "zako-x11?/tray"]
+portal = ["zako-desktop/portal", "zako-wayland?/portal", "zako-x11?/portal"]
+ime-dbus = ["zako-x11?/ime-dbus"]
 wgpu = ["zako-present/wgpu"]
 egl = ["zako-present/egl", "zako-wayland?/egl"]
 
 [dependencies]
 zako-core.workspace = true
 zako-present.workspace = true
-zako-desktop.workspace = true
-zako-wayland = { workspace = true, optional = true }
-zako-x11 = { workspace = true, optional = true }
+zako-desktop = { workspace = true, default-features = false }
+zako-wayland = { workspace = true, default-features = false, optional = true }
+zako-x11 = { workspace = true, default-features = false, optional = true }

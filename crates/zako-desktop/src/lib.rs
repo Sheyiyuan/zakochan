@@ -4,8 +4,11 @@
 pub mod clipboard_util;
 pub mod cursor_util;
 pub mod keymap_util;
+#[cfg(feature = "portal")]
 pub mod portal;
+#[cfg(feature = "portal")]
 pub mod theme;
+#[cfg(feature = "tray")]
 pub mod tray;
 
 pub use clipboard_util::{
@@ -14,9 +17,66 @@ pub use clipboard_util::{
 };
 pub use cursor_util::{cursor_shape_to_xcursor_names, resolve_cursor_pixel_size};
 pub use keymap_util::evdev_keycode_to_physical_and_hid;
+#[cfg(feature = "portal")]
 pub use portal::{ParsedOpenUri, PortalWorker, validate_and_parse_open_uri};
-pub use theme::{PORTAL_PROBE_TIMEOUT, ThemeWatcherHandle, map_color_scheme_is_dark, spawn_theme_watcher};
-pub use tray::{TrayChannelMsg, TrayHandle, TrayMenuNode, parse_menu_json};
+#[cfg(feature = "portal")]
+pub use theme::{
+    PORTAL_PROBE_TIMEOUT, ThemeWatcherHandle, map_color_scheme_is_dark, spawn_theme_watcher,
+};
+#[cfg(feature = "tray")]
+pub use tray::{TrayChannelMsg, TrayHandle, parse_menu_json};
+
+/// One node in a system tray menu tree accepted by `create_tray`,
+/// `set_tray_menu`, and `set_tray_menu_json`.
+///
+/// Accepts both `"type"`/`"children"` and Go-binding aliases `"kind"`/`"submenu"`,
+/// as well as optional `"visible"` (defaults to `true`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "tray", derive(serde::Serialize, serde::Deserialize))]
+pub struct TrayMenuNode {
+    #[cfg_attr(feature = "tray", serde(default))]
+    pub id: i32,
+    #[cfg_attr(
+        feature = "tray",
+        serde(rename = "type", alias = "kind", default = "default_tray_item_type")
+    )]
+    pub item_type: String,
+    #[cfg_attr(feature = "tray", serde(default))]
+    pub label: String,
+    #[cfg_attr(feature = "tray", serde(default = "default_tray_true"))]
+    pub enabled: bool,
+    #[cfg_attr(feature = "tray", serde(default = "default_tray_true"))]
+    pub visible: bool,
+    #[cfg_attr(feature = "tray", serde(default))]
+    pub checked: bool,
+    #[cfg_attr(feature = "tray", serde(default, alias = "submenu"))]
+    pub children: Vec<TrayMenuNode>,
+}
+
+impl Default for TrayMenuNode {
+    /// Returns an enabled, visible `"normal"` menu item with `id = 0`.
+    fn default() -> Self {
+        Self {
+            id: 0,
+            item_type: "normal".to_owned(),
+            label: String::new(),
+            enabled: true,
+            visible: true,
+            checked: false,
+            children: Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "tray")]
+fn default_tray_item_type() -> String {
+    "normal".to_owned()
+}
+
+#[cfg(feature = "tray")]
+const fn default_tray_true() -> bool {
+    true
+}
 
 /// Backward-compatible alias for [`TrayMenuNode`].
 pub type TrayMenuItem = TrayMenuNode;
@@ -79,6 +139,7 @@ impl ControlHandle {
 
 /// Result error codes produced by display runtimes, mapping cleanly onto
 /// `ZakoStatus` in `zako-ffi`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeError {
     InvalidArg(String),
@@ -143,7 +204,10 @@ impl ResizeEdge {
 }
 
 /// Configuration passed when creating a backend runtime.
-#[derive(Debug, Clone)]
+///
+/// [`Default`] yields empty `name`/`app_id` and `flags = 0` so callers can use
+/// struct update syntax (`RuntimeConfig { name: "my-app".into(), ..Default::default() }`).
+#[derive(Debug, Clone, Default)]
 pub struct RuntimeConfig {
     pub name: String,
     pub app_id: String,
@@ -160,27 +224,51 @@ pub struct LayerCreateParams {
     pub exclusive_zone: i32,
     pub margins: [i32; 4],
     pub keyboard: KeyboardInteractivity,
+    /// When `true` and the Wayland compositor lacks `zwlr_layer_shell_v1`
+    /// (e.g., GNOME Mutter), degrade gracefully to a frameless `xdg_toplevel`
+    /// (`WindowDecorations::RequestClient`) instead of returning `Unsupported`.
+    pub fallback_toplevel: bool,
 }
 
-/// Flyout placement side matching `ZAKO_SIDE_*`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl Default for LayerCreateParams {
+    fn default() -> Self {
+        Self {
+            layer: Layer::Top,
+            namespace: String::new(),
+            display_id: None,
+            anchors: 0,
+            exclusive_zone: 0,
+            margins: [0; 4],
+            keyboard: KeyboardInteractivity::OnDemand,
+            fallback_toplevel: false,
+        }
+    }
+}
+
+/// Flyout placement side matching `ZAKO_SIDE_*` (defaults to [`FlyoutSide::Bottom`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FlyoutSide {
+    #[default]
     Bottom,
     Top,
     Right,
     Left,
 }
 
-/// Flyout alignment along the anchor edge matching `ZAKO_ALIGN_*`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Flyout alignment along the anchor edge matching `ZAKO_ALIGN_*` (defaults to [`FlyoutAlign::Start`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FlyoutAlign {
+    #[default]
     Start,
     Center,
     End,
 }
 
-/// Flyout creation parameters passed from FFI into the active backend runtime.
-#[derive(Debug, Clone)]
+/// Flyout creation parameters passed into the active backend runtime.
+///
+/// [`Default`] places the flyout below the anchor (`FlyoutSide::Bottom`,
+/// `FlyoutAlign::Start`) with zero gap, `focusable = false`, and `popover = false`.
+#[derive(Debug, Clone, Default)]
 pub struct FlyoutCreateParams {
     pub parent_window_id: Option<u64>,
     pub tray_id: Option<u64>,
@@ -192,8 +280,11 @@ pub struct FlyoutCreateParams {
     pub popover: bool,
 }
 
-/// Text input configuration passed from FFI.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Text input configuration passed to `surface_set_text_input`.
+///
+/// [`Default`] represents an inactive text field with empty surrounding text and
+/// default [`text_traits`] hints.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextInputParams {
     pub active: bool,
     pub no_input_method: bool,
@@ -230,8 +321,11 @@ pub struct NotificationParams {
     pub body: String,
 }
 
-/// Window creation parameters passed from FFI into the active backend runtime.
-#[derive(Debug, Clone)]
+/// Window creation parameters passed into the active backend runtime.
+///
+/// [`Default`] constructs an empty toplevel configuration so callers can specify
+/// only the fields they need with `..Default::default()`.
+#[derive(Debug, Clone, Default)]
 pub struct WindowCreateParams {
     pub flags: u32,
     pub title: String,
@@ -244,7 +338,10 @@ pub struct WindowCreateParams {
     pub max_size: Size,
 }
 
-/// Tray creation parameters passed from FFI into the active backend runtime.
+/// Tray creation parameters passed into the active backend runtime.
+///
+/// [`Default`] creates a `visible: true`, `activatable: true` tray entry with
+/// empty metadata and no initial JSON menu.
 #[derive(Debug, Clone)]
 pub struct TrayCreateParams {
     pub id: String,
@@ -253,6 +350,20 @@ pub struct TrayCreateParams {
     pub menu_json: Option<String>,
     pub visible: bool,
     pub activatable: bool,
+}
+
+impl Default for TrayCreateParams {
+    /// Returns a visible, activatable tray configuration with empty metadata.
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            tooltip: String::new(),
+            title: String::new(),
+            menu_json: None,
+            visible: true,
+            activatable: true,
+        }
+    }
 }
 
 /// Surface metrics returned by `surface_metrics`.
@@ -272,6 +383,7 @@ pub struct NativeHandles {
 }
 
 /// Application-level events queued for main-thread callback delivery.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppEvent {
     Ready,
@@ -281,9 +393,16 @@ pub enum AppEvent {
     ThemeChanged { is_dark: bool },
     DisplaysChanged,
     OpenFiles { paths_utf8: String },
+    /// Result of an asynchronous `request_activation_token` call.
+    /// `token` is `None` if unsupported, timed out (120ms), or no active surface was available.
+    ActivationToken {
+        request_id: u64,
+        token: Option<String>,
+    },
 }
 
 /// Window-level events queued for main-thread callback delivery.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowEvent {
     ShouldClose,
@@ -299,6 +418,7 @@ pub enum WindowEvent {
 }
 
 /// Surface-level events queued for main-thread callback delivery.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SurfaceEventData {
     Frame {
@@ -397,6 +517,7 @@ pub enum SurfaceEventData {
 }
 
 /// Tray events queued for main-thread callback delivery.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayEvent {
     Clicked {
@@ -414,6 +535,7 @@ pub enum TrayEvent {
 
 /// Unified event envelope collected during `calloop::EventLoop::dispatch`
 /// and drained outside any `RefCell` borrow.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum PendingEvent {
     App(AppEvent),
@@ -458,6 +580,29 @@ pub mod anchor_flags {
     pub const BOTTOM: u32 = 1 << 1;
     pub const LEFT: u32 = 1 << 2;
     pub const RIGHT: u32 = 1 << 3;
+}
+
+/// Frozen `TextInputParams` trait constants aligned 1:1 with `zakochan.h` and
+/// `mygo/internal/platform/surface.go`.
+pub mod text_traits {
+    pub const KEYBOARD_DEFAULT: u8 = 0;
+    pub const KEYBOARD_EMAIL: u8 = 1;
+    pub const KEYBOARD_NUMBER: u8 = 2;
+    pub const KEYBOARD_DECIMAL: u8 = 3;
+    pub const KEYBOARD_PHONE: u8 = 4;
+    pub const KEYBOARD_URL: u8 = 5;
+    pub const KEYBOARD_SEARCH: u8 = 6;
+    pub const KEYBOARD_ASCII: u8 = 7;
+
+    pub const CAPITALIZE_DEFAULT: u8 = 0;
+    pub const CAPITALIZE_NONE: u8 = 1;
+    pub const CAPITALIZE_WORDS: u8 = 2;
+    pub const CAPITALIZE_SENTENCES: u8 = 3;
+    pub const CAPITALIZE_CHARACTERS: u8 = 4;
+
+    pub const AUTOCORRECT_DEFAULT: u8 = 0;
+    pub const AUTOCORRECT_ON: u8 = 1;
+    pub const AUTOCORRECT_OFF: u8 = 2;
 }
 
 #[allow(dead_code)]

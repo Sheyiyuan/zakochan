@@ -18,6 +18,7 @@ use crate::egl_ffi::{
 };
 
 /// Errors produced by [`WaylandEglWindow`] and [`WaylandEglContext`].
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EglError {
     InvalidDimensions { width: i32, height: i32 },

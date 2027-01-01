@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use zako_core::{CursorShape, Rect};
 use zako_desktop::{
     NativeHandles, PixelFormat, RuntimeError, SurfaceMetrics, TextInputParams, TrayCreateParams,
+    TrayMenuNode,
 };
 
 use super::{Runtime, RuntimeInner, delegate_runtime, delegate_runtime_mut};
@@ -217,6 +218,15 @@ impl Runtime {
         delegate_runtime!(self, set_tray_activatable(tray_id, activatable))
     }
 
+    /// Update a tray icon's DBusMenu structure directly from pure-Rust [`TrayMenuNode`] items.
+    pub fn set_tray_menu(
+        &mut self,
+        tray_id: u64,
+        items: Vec<TrayMenuNode>,
+    ) -> Result<(), RuntimeError> {
+        delegate_runtime_mut!(self, set_tray_menu(tray_id, items))
+    }
+
     /// Update a tray icon's DBusMenu structure from a JSON definition.
     pub fn set_tray_menu_json(&self, tray_id: u64, menu_json: &str) -> Result<(), RuntimeError> {
         delegate_runtime!(self, set_tray_menu_json(tray_id, menu_json))
@@ -235,5 +245,25 @@ impl Runtime {
             self,
             set_tray_icon_rgba(tray_id, pixels, width, height, format)
         )
+    }
+
+    // ── Activation Token Operations ─────────────────────────────────────────
+
+    /// Request an asynchronous `xdg_activation_v1` startup token associated
+    /// with `window_id` and optional target `app_id`.
+    ///
+    /// Callers (such as application launchers) should invoke this **before**
+    /// hiding the window, wait for [`zako_desktop::AppEvent::ActivationToken`],
+    /// and then hide the window and spawn the target process.
+    ///
+    /// On X11, or on Wayland when `xdg_activation_v1` is unavailable or the
+    /// window is unmapped, this immediately queues an `ActivationToken` event
+    /// with `token: None`.
+    pub fn request_activation_token(
+        &mut self,
+        window_id: u64,
+        app_id: Option<&str>,
+    ) -> Result<u64, RuntimeError> {
+        delegate_runtime_mut!(self, request_activation_token(window_id, app_id))
     }
 }

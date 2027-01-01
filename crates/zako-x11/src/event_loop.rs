@@ -19,15 +19,16 @@ use zako_core::{
     DisplayInfo, Modifiers, Rect,
     input::{Key, PointerKind, ScrollPhase, is_direct_text_allowed},
 };
-use zako_desktop::{
-    AppEvent, PendingEvent, RuntimeError, SurfaceEventData, TrayChannelMsg, TrayHandle, WindowEvent,
-};
+#[cfg(feature = "tray")]
+use zako_desktop::{TrayChannelMsg, TrayHandle};
+use zako_desktop::{AppEvent, PendingEvent, RuntimeError, SurfaceEventData, WindowEvent};
 
 use crate::atoms::Atoms;
 use crate::clipboard::X11Clipboard;
 use crate::cursor::X11CursorCache;
 use crate::display::{enumerate_displays, px_to_logical};
 use crate::dnd::XdndState;
+#[cfg(feature = "ime-dbus")]
 use crate::ime::Fcitx5ImeWorker;
 use crate::input::{
     ClickTracker, X11Keymap, X11PointerButton, classify_x11_button, effective_modifiers_for_key,
@@ -52,6 +53,7 @@ pub struct X11State {
 
     pub app_id: String,
     pub activation_token: Option<String>,
+    pub next_activation_request_id: u64,
     pub is_dark: bool,
     pub scale_factor: f64,
     pub displays: Vec<DisplayInfo>,
@@ -72,12 +74,18 @@ pub struct X11State {
     pub pointer_window_id: Option<u64>,
     pub focused_window_id: Option<u64>,
 
+    #[cfg(feature = "ime-dbus")]
     pub ime_worker: Fcitx5ImeWorker,
+    #[cfg(feature = "ime-dbus")]
     pub ime_active_window: Option<u64>,
+    #[cfg(feature = "ime-dbus")]
     pub ime_has_preedit: bool,
 
+    #[cfg(feature = "tray")]
     pub trays: HashMap<u64, TrayHandle>,
+    #[cfg(feature = "tray")]
     pub next_tray_id: u64,
+    #[cfg(feature = "tray")]
     pub tray_tx: calloop::channel::Sender<TrayChannelMsg>,
 
     pub pending_events: VecDeque<PendingEvent>,
@@ -320,7 +328,10 @@ impl X11State {
             let moved = old.x != new_bounds.x || old.y != new_bounds.y;
             let resized = old.width != new_bounds.width || old.height != new_bounds.height;
             win.bounds = new_bounds;
-            win.root_origin_px = (root_x, root_y);
+            #[cfg(feature = "ime-dbus")]
+            {
+                win.root_origin_px = (root_x, root_y);
+            }
             win.surface.logical_width = f64::from(new_bounds.width);
             win.surface.logical_height = f64::from(new_bounds.height);
             (moved, resized, win.surface.refresh_hz)
@@ -331,6 +342,7 @@ impl X11State {
                 window_id: wid,
                 event: WindowEvent::Moved(new_bounds),
             });
+            #[cfg(feature = "ime-dbus")]
             if self.ime_active_window == Some(wid) {
                 self.update_ime_cursor_rect(wid);
             }
@@ -626,6 +638,7 @@ impl X11State {
             return;
         }
 
+        #[cfg(feature = "ime-dbus")]
         if self.ime_active_window == Some(wid) && self.ime_worker.is_available() {
             let consumed = self.ime_worker.process_key_event(
                 keysym,

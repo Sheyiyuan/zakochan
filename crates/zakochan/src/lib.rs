@@ -8,42 +8,43 @@
 //!
 //! # Feature Flags
 //!
-//! - `default`: enables `shm`, `wayland`, and `x11`.
+//! - `default`: enables `shm`, `wayland`, `x11`, `tray`, `portal`, and `ime-dbus`.
 //! - `shm`: software `wl_shm` / X11 `MIT-SHM` pixel presentation helpers.
 //! - `wayland`: compiles the [`wayland`] (`zako-wayland`) backend.
 //! - `x11`: compiles the [`x11`] (`zako-x11`) pure-Rust X11 backend.
+//! - `tray`: enables StatusNotifierItem (`ksni`) system tray support.
+//! - `portal`: enables XDG Desktop Portal (`ashpd`) file chooser, URI open,
+//!   notifications, and dark-theme watcher support.
+//! - `ime-dbus`: enables the X11 Fcitx5 D-Bus IME worker (`zbus`).
 //! - `wgpu`: enables transparent Wayland `wgpu` presentation in [`present`].
 //! - `egl`: enables dynamically loaded `wl_egl_window` + EGL helpers in
 //!   [`present`] and [`wayland`] (when `wayland` is also enabled).
 //!
-//! Disabling `wayland` avoids pulling in `wayland-client` /
-//! `smithay-client-toolkit`; disabling `x11` avoids pulling in `x11rb` / `zbus`.
+//! Disabling `tray`, `portal`, and `ime-dbus` (for example
+//! `--no-default-features --features "shm,wayland,x11"`) builds a lightweight
+//! runtime with zero `tokio`, `ashpd`, `ksni`, or `zbus` dependencies.
 //!
 //! # Quick Start
 //!
 //! ```no_run
 //! use std::time::Duration;
 //! use zakochan::{
-//!     AppEvent, PendingEvent, Rect, Runtime, RuntimeConfig, Size, WindowCreateParams, win_flags,
+//!     AppEvent, PendingEvent, Rect, Runtime, RuntimeConfig, WindowCreateParams, win_flags,
 //! };
 //!
 //! fn main() -> Result<(), zakochan::RuntimeError> {
 //!     let (mut rt, control) = Runtime::new(RuntimeConfig {
 //!         name: "hello-zakochan".into(),
 //!         app_id: "org.example.hello".into(),
-//!         flags: 0,
+//!         ..Default::default()
 //!     })?;
 //!
 //!     let _win = rt.create_window(WindowCreateParams {
 //!         flags: win_flags::RESIZABLE | win_flags::FOCUSABLE | win_flags::CLOSABLE,
 //!         title: "Hello zakochan".into(),
 //!         app_id: "org.example.hello".into(),
-//!         parent_window_id: None,
-//!         layer: None,
-//!         flyout: None,
 //!         bounds: Rect::new(0, 0, 640, 480),
-//!         min_size: Size::default(),
-//!         max_size: Size::default(),
+//!         ..Default::default()
 //!     })?;
 //!
 //!     rt.ensure_ready_queued();
@@ -73,14 +74,16 @@ pub use zako_x11 as x11;
 pub use runtime::{BackendKind, BackendPreference, Runtime, parse_backend_preference};
 
 pub use zako_core::{
-    CursorShape, DisplayInfo, InputRegion, KeyboardInteractivity, Layer, Modifiers, PhysicalSize,
-    Point, Rect, Size,
+    CaretRect, CursorShape, DisplayInfo, InputRegion, Key, KeyboardInteractivity, Layer, Modifiers,
+    MouseButton, PhysicalSize, Point, PointerKind, Rect, ScrollPhase, Size,
 };
+#[cfg(feature = "portal")]
+pub use zako_desktop::{ParsedOpenUri, PortalWorker, validate_and_parse_open_uri};
 pub use zako_desktop::{
-    AppEvent, ControlHandle, FileDialogParams, FlyoutAlign, FlyoutCreateParams, FlyoutSide,
-    LayerCreateParams, NativeHandles, NotificationParams, PendingEvent, PixelFormat, PortalWorker,
-    ResizeEdge, RuntimeConfig, RuntimeError, SurfaceEvent, SurfaceEventData, SurfaceMetrics,
-    TextInputParams, TrayCreateParams, TrayEvent, TrayMenuItem, TrayMenuNode, WindowCreateParams,
-    WindowEvent, anchor_flags, win_flags,
+    AppEvent, CLIPBOARD_FORMAT_PNG, CLIPBOARD_FORMAT_TEXT, ControlHandle, FileDialogParams,
+    FlyoutAlign, FlyoutCreateParams, FlyoutSide, LayerCreateParams, NativeHandles,
+    NotificationParams, PendingEvent, PixelFormat, ResizeEdge, RuntimeConfig, RuntimeError,
+    SurfaceEventData, SurfaceMetrics, TextInputParams, TrayCreateParams, TrayEvent, TrayMenuItem,
+    TrayMenuNode, WindowCreateParams, WindowEvent, anchor_flags, text_traits, win_flags,
 };
 pub use zako_present::{FEATURE_EGL, FEATURE_SHM, FEATURE_WGPU, compiled_features_mask};

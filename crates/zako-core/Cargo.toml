@@ -2,6 +2,7 @@
 name = "zako-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -9,3 +10,6 @@ readme = "../../README.md"
 description = "Protocol-independent Linux shell core types, IME state machine, fractional-scale geometry, and clipboard/input helpers"
 keywords = ["wayland", "x11", "ime", "geometry", "linux"]
 categories = ["gui", "os::linux-apis"]
+
+[package.metadata.docs.rs]
+all-features = true

@@ -7,7 +7,7 @@ use x11rb::protocol::xproto::{
     WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as _;
-use zako_core::{InputRegion, Layer, Rect, Size};
+use zako_core::{InputRegion, KeyboardInteractivity, Layer, Modifiers, Rect, Size};
 use zako_desktop::{
     PendingEvent, RuntimeError, SurfaceEventData, WindowCreateParams, WindowEvent, win_flags,
 };
@@ -22,13 +22,13 @@ use crate::window::{
     resolve_flyout_work_area, resolve_target_work_area,
 };
 
-const WM_SIZE_HINTS_US_POSITION: u32 = 1 << 0;
-const WM_SIZE_HINTS_P_POSITION: u32 = 1 << 2;
-const WM_SIZE_HINTS_P_MIN_SIZE: u32 = 1 << 4;
-const WM_SIZE_HINTS_P_MAX_SIZE: u32 = 1 << 5;
-
 impl X11State {
     pub fn create_window(&mut self, params: WindowCreateParams) -> Result<u64, RuntimeError> {
+        if params.layer.is_some() && params.flyout.is_some() {
+            return Err(RuntimeError::InvalidArg(
+                "layer and flyout cannot both be set".into(),
+            ));
+        }
         let scale = self.scale_factor;
         let primary_refresh = self
             .displays
@@ -326,6 +326,7 @@ impl X11State {
             flags: params.flags,
             title: params.title,
             bounds: logical_bounds,
+            #[cfg(feature = "ime-dbus")]
             root_origin_px: (px_x_i32, px_y_i32),
             has_explicit_position,
             min_size: params.min_size,
@@ -345,6 +346,7 @@ impl X11State {
             parent_window_id: parent_id,
             child_popups: Vec::new(),
             surface,
+            #[cfg(feature = "ime-dbus")]
             text_input: None,
             override_redirect,
         };
@@ -434,7 +436,7 @@ impl X11State {
             }
         });
 
-        let (xid, bounds, already_visible, focusable, override_redirect, explicit_pos) = {
+        let (xid, bounds, already_visible, focusable, override_redirect, explicit_pos, exclusive_layer) = {
             let Some(win) = self.windows.get_mut(&window_id) else {
                 return Err(RuntimeError::NotFound);
             };
@@ -442,13 +444,20 @@ impl X11State {
                 win.bounds = new_b;
                 win.surface.logical_width = f64::from(new_b.width);
                 win.surface.logical_height = f64::from(new_b.height);
-                win.root_origin_px = (
-                    logical_to_px(new_b.x, self.scale_factor),
-                    logical_to_px(new_b.y, self.scale_factor),
-                );
+                #[cfg(feature = "ime-dbus")]
+                {
+                    win.root_origin_px = (
+                        logical_to_px(new_b.x, self.scale_factor),
+                        logical_to_px(new_b.y, self.scale_factor),
+                    );
+                }
             }
             let was_vis = win.visible;
             win.visible = true;
+            let exclusive_layer = matches!(
+                &win.kind,
+                X11WindowKind::Layer(l) if l.keyboard == KeyboardInteractivity::Exclusive
+            );
             (
                 win.xid,
                 win.bounds,
@@ -456,6 +465,7 @@ impl X11State {
                 win.focusable,
                 win.override_redirect,
                 win.has_explicit_position,
+                exclusive_layer,
             )
         };
 
@@ -467,6 +477,8 @@ impl X11State {
                 self.atoms.CARDINAL,
                 &[0],
             );
+        } else {
+            let _ = self.conn.delete_property(xid, self.atoms._NET_WM_USER_TIME);
         }
 
         let px_w = logical_to_px(bounds.width, self.scale_factor).max(1) as u32;
@@ -494,6 +506,8 @@ impl X11State {
                     x11rb::CURRENT_TIME,
                 );
             }
+        } else if !inactive && exclusive_layer {
+            self.send_net_active_window(xid);
         }
 
         self.apply_window_input_shape(window_id);
@@ -541,6 +555,7 @@ impl X11State {
             return Ok(());
         };
         let was_visible = win.visible;
+        let was_focused = win.focused || self.focused_window_id == Some(window_id);
         win.visible = false;
         win.focused = false;
         let xid = win.xid;
@@ -567,6 +582,26 @@ impl X11State {
             self.deactivate_ime();
         }
         let _ = self.conn.flush();
+        if was_focused {
+            self.pressed_keycodes.fill(false);
+            if self.modifiers != Modifiers::NONE {
+                self.modifiers = Modifiers::NONE;
+                self.push_event(PendingEvent::Surface {
+                    window_id,
+                    event: SurfaceEventData::ModifiersChanged {
+                        mods: Modifiers::NONE,
+                    },
+                });
+            }
+            self.push_event(PendingEvent::Window {
+                window_id,
+                event: WindowEvent::Blurred,
+            });
+            self.push_event(PendingEvent::Surface {
+                window_id,
+                event: SurfaceEventData::Blur,
+            });
+        }
         if was_visible {
             self.push_event(PendingEvent::Surface {
                 window_id,
@@ -634,10 +669,13 @@ impl X11State {
             let b = Rect::new(bounds.x, bounds.y, bounds.width.max(1), bounds.height.max(1));
             win.bounds = b;
             win.has_explicit_position = true;
-            win.root_origin_px = (
-                logical_to_px(b.x, self.scale_factor),
-                logical_to_px(b.y, self.scale_factor),
-            );
+            #[cfg(feature = "ime-dbus")]
+            {
+                win.root_origin_px = (
+                    logical_to_px(b.x, self.scale_factor),
+                    logical_to_px(b.y, self.scale_factor),
+                );
+            }
             win.surface.logical_width = f64::from(b.width);
             win.surface.logical_height = f64::from(b.height);
             (win.xid, win.min_size, win.max_size, win.resizable, b)
@@ -716,51 +754,5 @@ impl X11State {
         self.apply_size_hints_raw(xid, bounds, min_sz, max_sz, resizable, explicit);
         let _ = self.conn.flush();
         Ok(())
-    }
-
-    fn apply_size_hints_raw(
-        &self,
-        xid: Window,
-        bounds: Rect,
-        min_size: Size,
-        max_size: Size,
-        resizable: bool,
-        explicit_position: bool,
-    ) {
-        let mut hints = [0u32; 18];
-        let mut flags = 0u32;
-        if explicit_position {
-            flags |= WM_SIZE_HINTS_P_POSITION | WM_SIZE_HINTS_US_POSITION;
-            hints[1] = logical_to_px(bounds.x, self.scale_factor) as u32;
-            hints[2] = logical_to_px(bounds.y, self.scale_factor) as u32;
-        }
-        if !resizable {
-            let pw = logical_to_px(bounds.width, self.scale_factor).max(1) as u32;
-            let ph = logical_to_px(bounds.height, self.scale_factor).max(1) as u32;
-            flags |= WM_SIZE_HINTS_P_MIN_SIZE | WM_SIZE_HINTS_P_MAX_SIZE;
-            hints[5] = pw;
-            hints[6] = ph;
-            hints[7] = pw;
-            hints[8] = ph;
-        } else {
-            if min_size.width > 0 || min_size.height > 0 {
-                flags |= WM_SIZE_HINTS_P_MIN_SIZE;
-                hints[5] = logical_to_px(min_size.width as i32, self.scale_factor).max(1) as u32;
-                hints[6] = logical_to_px(min_size.height as i32, self.scale_factor).max(1) as u32;
-            }
-            if max_size.width > 0 || max_size.height > 0 {
-                flags |= WM_SIZE_HINTS_P_MAX_SIZE;
-                hints[7] = logical_to_px(max_size.width as i32, self.scale_factor).max(1) as u32;
-                hints[8] = logical_to_px(max_size.height as i32, self.scale_factor).max(1) as u32;
-            }
-        }
-        hints[0] = flags;
-        let _ = self.conn.change_property32(
-            PropMode::REPLACE,
-            xid,
-            AtomEnum::WM_NORMAL_HINTS,
-            AtomEnum::WM_SIZE_HINTS,
-            &hints,
-        );
     }
 }

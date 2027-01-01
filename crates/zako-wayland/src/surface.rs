@@ -35,7 +35,7 @@ struct SlotSyncMeta {
     dirty_rects: Vec<Rect>,
 }
 
-/// Blit plan produced by [`plan_slot_blit`] for one frame presentation.
+/// Blit plan produced by [`plan_and_advance_slots`] for one frame presentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BlitPlan {
     Full,

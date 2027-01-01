@@ -53,6 +53,7 @@ pub(crate) fn drain_pending_callbacks(app: &ZakoApp) {
             PendingEvent::Tray { tray_id, event } => {
                 let _ = dispatch_tray_callback(&app.callbacks, tray_id, &event);
             }
+            _ => {}
         }
     }
     if let Ok(rt) = app.runtime.try_borrow() {
@@ -101,6 +102,8 @@ pub(crate) fn dispatch_app_callback(cbs: &ZakoAppCallbacks, ev: &AppEvent) -> u8
             0,
             ZakoStr::from_utf8_str(paths_utf8),
         ),
+        AppEvent::ActivationToken { .. } => return ZAKO_EVENT_IGNORED,
+        _ => return ZAKO_EVENT_IGNORED,
     };
     let c_ev = ZakoAppEvent {
         kind,
@@ -126,6 +129,7 @@ fn dispatch_window_callback(cbs: &ZakoAppCallbacks, window_id: u64, ev: WindowEv
         WindowEvent::Unmaximized => (ZAKO_WIN_EVENT_UNMAXIMIZED, ZakoRect::default()),
         WindowEvent::EnteredFullscreen => (ZAKO_WIN_EVENT_ENTERED_FULLSCREEN, ZakoRect::default()),
         WindowEvent::LeftFullscreen => (ZAKO_WIN_EVENT_LEFT_FULLSCREEN, ZakoRect::default()),
+        _ => return ZAKO_EVENT_IGNORED,
     };
     let c_ev = ZakoWindowEvent {
         kind,
@@ -363,6 +367,7 @@ pub(crate) fn dispatch_surface_callback(
             kind: ZAKO_SURF_EVENT_RENEW,
             ..Default::default()
         },
+        _ => return ZAKO_EVENT_IGNORED,
     };
     cb(cbs.user_data, window_id, &c_ev)
 }
@@ -387,6 +392,7 @@ fn dispatch_tray_callback(cbs: &ZakoAppCallbacks, tray_id: u64, ev: &TrayEvent) 
             *menu_item_id,
             activation_token.as_deref(),
         ),
+        _ => return ZAKO_EVENT_IGNORED,
     };
     let c_ev = ZakoTrayEvent {
         kind,

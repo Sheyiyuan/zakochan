@@ -118,5 +118,6 @@ pub fn cursor_shape_to_xcursor_names(shape: CursorShape) -> &'static [&'static s
             "default",
             "left_ptr",
         ],
+        _ => &["default", "left_ptr"],
     }
 }

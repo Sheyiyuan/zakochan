@@ -525,6 +525,7 @@ pub fn build_flyout_window(
                     params.app_id.clone()
                 },
                 display_id: target.map(|e| e.display.id),
+                follow_active_output: false,
                 output: target.map(|e| e.output.clone()),
                 anchors: anchor_flags::TOP | anchor_flags::LEFT,
                 exclusive_zone: -1,

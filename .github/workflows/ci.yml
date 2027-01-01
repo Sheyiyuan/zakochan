@@ -64,13 +64,32 @@ jobs:
       - name: Rust feature matrix check (--locked)
         run: |
           cargo check --locked --no-default-features -p zako-present -p zako-desktop -p zako-wayland -p zako-x11 -p zakochan -p zako-ffi
-          cargo check --locked -p zakochan --no-default-features --features shm,wayland
-          cargo check --locked -p zakochan --no-default-features --features shm,x11
+          cargo check --locked -p zako-desktop --no-default-features
+          cargo check --locked -p zako-wayland --no-default-features
+          cargo check --locked -p zako-x11 --no-default-features
+          cargo check --locked -p zakochan --no-default-features
+          cargo check --locked -p zakochan --no-default-features --features "shm,wayland,x11"
+          cargo check --locked -p zakochan --no-default-features --features "shm,wayland"
+          cargo check --locked -p zakochan --no-default-features --features "shm,x11"
+          cargo check --locked -p zakochan --no-default-features --features "shm,wayland,tray"
+          cargo check --locked -p zakochan --no-default-features --features "shm,wayland,portal"
+          cargo check --locked -p zakochan --no-default-features --features "shm,x11,ime-dbus"
           cargo check --locked -p zakochan --all-features
           cargo check --locked -p zako-present --no-default-features --features wgpu
           cargo check --locked -p zako-present --no-default-features --features egl
           cargo check --locked -p zako-wayland --features egl
           cargo check --locked -p zako-ffi --features egl
+
+      - name: Verify zero tokio/ashpd/ksni/zbus in minimal zakochan feature set
+        run: |
+          tree_out="$(cargo tree --locked -p zakochan --no-default-features --features "shm,wayland,x11")"
+          echo "$tree_out"
+          for forbidden in tokio ashpd ksni zbus; do
+            if grep -Eq "(^|[[:space:]])${forbidden}[[:space:]]v" <<< "$tree_out"; then
+              echo "ERROR: forbidden dependency '${forbidden}' found in minimal zakochan tree" >&2
+              exit 1
+            fi
+          done
 
       - name: Rust test (default shm-only)
         run: cargo test --locked --workspace
@@ -84,8 +103,22 @@ jobs:
       - name: Rust clippy (default shm-only)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Rust clippy (all-features)
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Rust clippy (minimal zero-tokio feature set)
+        run: cargo clippy --locked -p zakochan --no-default-features --features "shm,wayland,x11" --all-targets -- -D warnings
+
+      - name: Rust clippy (all-features & minimal feature matrices)
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked -p zako-desktop --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p zako-wayland --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p zako-wayland --no-default-features --features egl --all-targets -- -D warnings
+          cargo clippy --locked -p zako-x11 --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked -p zakochan --no-default-features --all-targets -- -D warnings
+
+      - name: Rustdoc warning-free verification
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --no-deps --workspace --all-features
 
       - name: Build and verify release variants (shm & egl)
         run: |

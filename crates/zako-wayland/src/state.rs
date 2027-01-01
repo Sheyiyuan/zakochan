@@ -5,13 +5,11 @@ use std::time::{Duration, Instant};
 
 use calloop::LoopHandle;
 use smithay_client_toolkit::{
-    activation::{ActivationHandler, ActivationState, RequestData},
     compositor::{CompositorHandler, CompositorState},
     data_device_manager::DataDeviceManagerState,
-    delegate_activation, delegate_compositor, delegate_data_device, delegate_keyboard,
-    delegate_layer, delegate_output, delegate_pointer, delegate_primary_selection,
-    delegate_registry, delegate_seat, delegate_shm, delegate_simple, delegate_touch,
-    delegate_xdg_popup, delegate_xdg_shell, delegate_xdg_window,
+    delegate_compositor, delegate_data_device, delegate_keyboard, delegate_layer, delegate_output,
+    delegate_pointer, delegate_primary_selection, delegate_registry, delegate_seat, delegate_shm,
+    delegate_simple, delegate_touch, delegate_xdg_popup, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     primary_selection::PrimarySelectionManagerState,
     registry::{ProvidesRegistryState, RegistryState, SimpleGlobal},
@@ -31,23 +29,29 @@ use wayland_client::{
     Connection, QueueHandle,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface, wl_touch},
 };
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+use wayland_protocols::{
+    wp::{
+        cursor_shape::v1::client::{
+            wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
+            wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+        },
+        fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        relative_pointer::zv1::client::{
+            zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+            zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        },
+        text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+        viewporter::client::wp_viewporter::WpViewporter,
     },
-    fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-    relative_pointer::zv1::client::{
-        zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
-        zwp_relative_pointer_v1::ZwpRelativePointerV1,
-    },
-    text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    viewporter::client::wp_viewporter::WpViewporter,
+    xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1,
 };
 use zako_core::{CursorShape, Modifiers, geometry::scale_changed, input::MouseButton};
 
+#[cfg(feature = "tray")]
+use crate::{TrayChannelMsg, TrayHandle};
 use crate::{
-    AppEvent, PendingEvent, SurfaceEventData, TrayChannelMsg, TrayHandle, WindowEvent,
+    AppEvent, PendingEvent, SurfaceEventData, WindowEvent,
+    activation::PendingActivation,
     clipboard::ClipboardState,
     cursor::FallbackCursorState,
     ime::ImeState,
@@ -108,7 +112,7 @@ pub struct WaylandState {
     pub shm: Shm,
     pub layer_shell: Option<LayerShell>,
     pub xdg_shell: Option<XdgShell>,
-    pub activation_state: Option<ActivationState>,
+    pub activation_state: Option<SimpleGlobal<XdgActivationV1, 1>>,
     pub data_device_mgr: Option<DataDeviceManagerState>,
     pub primary_selection_mgr: Option<PrimarySelectionManagerState>,
     pub text_input_mgr: Option<SimpleGlobal<ZwpTextInputManagerV3, 1>>,
@@ -137,6 +141,10 @@ pub struct WaylandState {
     pub last_pointer_press_serial: Option<u32>,
     pub last_input_serial: u32,
     pub last_interaction: Option<InteractionSerial>,
+    /// Read-only copy of the latest `(wl_seat, serial)` across pointer press/release,
+    /// keyboard press/release, and touch down, preserved independently of
+    /// single-use `xdg_popup.grab()` serial consumption.
+    pub last_activation_serial: Option<(wl_seat::WlSeat, u32)>,
     pub pointer_window_id: Option<u64>,
     pub active_touch: Option<ActiveTouchState>,
     pub current_cursor_shape: Option<(u64, CursorShape)>,
@@ -153,14 +161,19 @@ pub struct WaylandState {
 
     pub app_id: String,
     pub activation_token: Option<String>,
+    pub next_activation_request_id: u64,
+    pub pending_activation_requests: HashMap<u64, PendingActivation>,
     pub is_dark: bool,
     pub initial_outputs_seen: bool,
 
     pub windows: HashMap<u64, ManagedWindow>,
     pub next_window_id: u64,
 
+    #[cfg(feature = "tray")]
     pub trays: HashMap<u64, TrayHandle>,
+    #[cfg(feature = "tray")]
     pub next_tray_id: u64,
+    #[cfg(feature = "tray")]
     pub tray_tx: calloop::channel::Sender<TrayChannelMsg>,
 
     pub pending_events: VecDeque<PendingEvent>,
@@ -176,6 +189,7 @@ impl WaylandState {
     pub fn record_interaction_serial(&mut self, seat: Option<&wl_seat::WlSeat>, serial: u32) {
         self.last_input_serial = serial;
         if let Some(seat) = seat {
+            self.last_activation_serial = Some((seat.clone(), serial));
             self.last_interaction = Some(InteractionSerial {
                 seat: seat.clone(),
                 serial,
@@ -661,14 +675,6 @@ impl WindowHandler for WaylandState {
     }
 }
 
-impl ActivationHandler for WaylandState {
-    type RequestData = RequestData;
-
-    fn new_token(&mut self, token: String, _data: &Self::RequestData) {
-        self.activation_token = Some(token);
-    }
-}
-
 delegate_compositor!(WaylandState);
 delegate_output!(WaylandState);
 delegate_shm!(WaylandState);
@@ -680,11 +686,11 @@ delegate_layer!(WaylandState);
 delegate_xdg_shell!(WaylandState);
 delegate_xdg_window!(WaylandState);
 delegate_xdg_popup!(WaylandState);
-delegate_activation!(WaylandState);
 delegate_data_device!(WaylandState);
 delegate_primary_selection!(WaylandState);
 delegate_registry!(WaylandState);
 
+delegate_simple!(WaylandState, XdgActivationV1, 1);
 delegate_simple!(WaylandState, WpViewporter, 1);
 delegate_simple!(WaylandState, WpFractionalScaleManagerV1, 1);
 delegate_simple!(WaylandState, ZwpRelativePointerManagerV1, 1);

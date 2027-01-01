@@ -100,6 +100,20 @@ impl SeatHandler for WaylandState {
         if self.touch_seat.as_ref() == Some(&seat) {
             self.release_touch_resources();
         }
+        if self
+            .last_activation_serial
+            .as_ref()
+            .is_some_and(|(s, _)| s == &seat)
+        {
+            self.last_activation_serial = None;
+        }
+        if self
+            .last_interaction
+            .as_ref()
+            .is_some_and(|i| i.seat == seat)
+        {
+            self.last_interaction = None;
+        }
         self.unbind_clipboard_for_seat(&seat);
     }
 }

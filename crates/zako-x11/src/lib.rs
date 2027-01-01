@@ -9,10 +9,12 @@ mod cursor;
 mod display;
 mod dnd;
 mod event_loop;
+#[cfg(feature = "ime-dbus")]
 mod ime;
 mod input;
 mod runtime;
 mod surface;
+mod tray_ops;
 mod window;
 mod window_ops;
 mod window_state;

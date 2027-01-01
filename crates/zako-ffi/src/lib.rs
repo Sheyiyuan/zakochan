@@ -159,6 +159,7 @@ pub(crate) fn map_runtime_err(err: RuntimeError) -> ZakoStatus {
         RuntimeError::Unsupported(_) => ZAKO_ERR_UNSUPPORTED,
         RuntimeError::Backend(_) => ZAKO_ERR_BACKEND,
         RuntimeError::AlreadyRunning(_) => ZAKO_ERR_ALREADY_RUNNING,
+        _ => ZAKO_ERR_BACKEND,
     }
 }
 

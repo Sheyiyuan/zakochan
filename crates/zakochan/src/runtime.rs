@@ -2,13 +2,15 @@
 //! (`zako-wayland`) and pure-Rust X11 (`zako-x11`).
 
 use std::str::FromStr;
+#[cfg(feature = "portal")]
 use std::sync::Arc;
 use std::time::Duration;
 
-use zako_core::{DisplayInfo, InputRegion, Rect, Size};
+use zako_core::{DisplayInfo, InputRegion, KeyboardInteractivity, Rect, Size};
+#[cfg(feature = "portal")]
+use zako_desktop::PortalWorker;
 use zako_desktop::{
-    ControlHandle, PendingEvent, PortalWorker, ResizeEdge, RuntimeConfig, RuntimeError,
-    WindowCreateParams,
+    ControlHandle, PendingEvent, ResizeEdge, RuntimeConfig, RuntimeError, WindowCreateParams,
 };
 #[cfg(feature = "wayland")]
 use zako_wayland::WaylandRuntime;
@@ -380,6 +382,19 @@ impl Runtime {
         delegate_runtime!(self, flush());
     }
 
+    /// Return `true` if the active backend natively supports Wayland
+    /// `zwlr_layer_shell_v1` (`false` on X11 or Wayland compositors without
+    /// `zwlr_layer_shell_v1`).
+    pub fn has_layer_shell(&self) -> bool {
+        delegate_runtime!(self, has_layer_shell())
+    }
+
+    /// Return `true` if the active backend natively supports Wayland
+    /// `xdg_activation_v1` (`false` on X11 or compositors without it).
+    pub fn has_activation(&self) -> bool {
+        delegate_runtime!(self, has_activation())
+    }
+
     /// Return the current desktop dark-theme state reported by the XDG portal.
     pub fn is_dark(&self) -> bool {
         delegate_runtime!(self, is_dark())
@@ -396,6 +411,7 @@ impl Runtime {
     }
 
     /// Return a handle to the shared D-Bus XDG Desktop Portal worker.
+    #[cfg(feature = "portal")]
     pub fn portal_worker(&self) -> Arc<PortalWorker> {
         delegate_runtime!(self, portal_worker())
     }
@@ -408,7 +424,15 @@ impl Runtime {
     // ── Window Operations ───────────────────────────────────────────────────
 
     /// Create a new toplevel, layer-shell, or flyout window and return its ID.
+    ///
+    /// Returns [`RuntimeError::InvalidArg`] if both `params.layer` and
+    /// `params.flyout` are set.
     pub fn create_window(&mut self, params: WindowCreateParams) -> Result<u64, RuntimeError> {
+        if params.layer.is_some() && params.flyout.is_some() {
+            return Err(RuntimeError::InvalidArg(
+                "layer and flyout cannot both be set".into(),
+            ));
+        }
         delegate_runtime_mut!(self, create_window(params))
     }
 
@@ -521,6 +545,20 @@ impl Runtime {
         always_on_top: bool,
     ) -> Result<(), RuntimeError> {
         delegate_runtime_mut!(self, set_always_on_top(window_id, always_on_top))
+    }
+
+    /// Dynamically update keyboard interactivity on a layer window.
+    ///
+    /// On Wayland this updates `zwlr_layer_surface_v1::set_keyboard_interactivity`
+    /// and commits; on X11 it updates local focusability and sends
+    /// `_NET_ACTIVE_WINDOW` when switching a visible layer window to
+    /// [`KeyboardInteractivity::Exclusive`].
+    pub fn set_layer_keyboard_interactivity(
+        &mut self,
+        window_id: u64,
+        mode: KeyboardInteractivity,
+    ) -> Result<(), RuntimeError> {
+        delegate_runtime_mut!(self, set_layer_keyboard_interactivity(window_id, mode))
     }
 
     /// Toggle the skip-taskbar hint (supported on X11; returns

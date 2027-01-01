@@ -2,6 +2,7 @@
 name = "zako-x11"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -10,15 +11,25 @@ description = "Pure-Rust X11 shell runtime via x11rb RustConnection (zero libX11
 keywords = ["x11", "x11rb", "linux", "gui", "ime"]
 categories = ["gui", "os::linux-apis"]
 
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu"]
+
+[features]
+default = ["tray", "portal", "ime-dbus"]
+tray = ["zako-desktop/tray"]
+portal = ["zako-desktop/portal"]
+ime-dbus = ["dep:zbus", "dep:tokio", "dep:futures-util"]
+
 [dependencies]
 zako-core.workspace = true
 zako-present.workspace = true
-zako-desktop.workspace = true
+zako-desktop = { workspace = true, default-features = false }
 
 x11rb = { version = "0.14", default-features = false, features = ["randr", "render", "shape", "shm", "cursor", "resource_manager", "xkb"] }
 xkeysym = "0.2"
 calloop = "0.14"
 libc = "0.2"
-zbus = { version = "5", default-features = false, features = ["tokio"] }
-tokio = { version = "1", features = ["rt", "sync", "time"] }
-futures-util = "0.3"
+zbus = { version = "5", default-features = false, features = ["tokio"], optional = true }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"], optional = true }
+futures-util = { version = "0.3", optional = true }

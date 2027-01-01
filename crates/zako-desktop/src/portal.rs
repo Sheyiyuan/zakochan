@@ -182,7 +182,7 @@ enum PortalJob {
     },
 }
 
-/// Managed single-thread Tokio portal executor bound to a [`backend runtime`]'s
+/// Managed single-thread Tokio portal executor bound to a backend runtime's
 /// lifetime. Shuts down and joins its worker thread cleanly on [`Self::shutdown`]
 /// / [`Drop`] (zero thread leaks on `dlclose`).
 pub struct PortalWorker {

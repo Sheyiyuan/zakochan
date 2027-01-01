@@ -51,39 +51,40 @@ Linux `x86_64` Release 构建参考：
 ### Rust
 
 ```toml
-# 默认启用 shm + wayland + x11
+# 仅支持 Linux；跨平台项目建议放在 target-specific 依赖段下：
+[target.'cfg(target_os = "linux")'.dependencies]
+# 默认启用 shm + wayland + x11 + tray + portal + ime-dbus
 zakochan = "0.1"
 
-# 仅启用 Wayland
+# 轻量零 tokio 启动器（仅 Wayland + wl_shm，不引入 tokio/ashpd/ksni/zbus）
 # zakochan = { version = "0.1", default-features = false, features = ["shm", "wayland"] }
 
-# 仅启用纯 Rust X11
+# 零 tokio 双后端（Wayland + 纯 Rust X11）
+# zakochan = { version = "0.1", default-features = false, features = ["shm", "wayland", "x11"] }
+
+# 仅纯 Rust X11
 # zakochan = { version = "0.1", default-features = false, features = ["shm", "x11"] }
 ```
 
 ```rust
 use std::time::Duration;
 use zakochan::{
-    AppEvent, PendingEvent, Rect, Runtime, RuntimeConfig, Size, WindowCreateParams, win_flags,
+    AppEvent, PendingEvent, Rect, Runtime, RuntimeConfig, WindowCreateParams, win_flags,
 };
 
 fn main() -> Result<(), zakochan::RuntimeError> {
     let (mut rt, control) = Runtime::new(RuntimeConfig {
         name: "hello-zakochan".into(),
         app_id: "org.example.hello".into(),
-        flags: 0,
+        ..Default::default()
     })?;
 
     let win = rt.create_window(WindowCreateParams {
         flags: win_flags::RESIZABLE | win_flags::FOCUSABLE | win_flags::CLOSABLE,
         title: "Hello zakochan".into(),
         app_id: "org.example.hello".into(),
-        parent_window_id: None,
-        layer: None,
-        flyout: None,
         bounds: Rect::new(0, 0, 640, 480),
-        min_size: Size::default(),
-        max_size: Size::default(),
+        ..Default::default()
     })?;
     rt.show_window(win, false)?;
 

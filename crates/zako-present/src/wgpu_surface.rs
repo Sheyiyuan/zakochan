@@ -81,6 +81,7 @@ impl Default for WgpuSurfaceConfig {
 }
 
 /// Errors produced by the `wgpu` Wayland presentation surface.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WgpuPresentError {
     NullHandle(&'static str),

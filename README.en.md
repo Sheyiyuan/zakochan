@@ -51,11 +51,16 @@ Both variants export the exact same 73 `zako_*` C ABI symbols; calling EGL windo
 ### Rust
 
 ```toml
-# Default: shm + wayland + x11
+# Linux only; for cross-platform crates place under target-specific dependencies:
+[target.'cfg(target_os = "linux")'.dependencies]
+# Default: shm + wayland + x11 + tray + portal + ime-dbus
 zakochan = "0.1"
 
-# Wayland only
+# Lightweight zero-tokio launcher (Wayland + wl_shm only; zero tokio/ashpd/ksni/zbus)
 # zakochan = { version = "0.1", default-features = false, features = ["shm", "wayland"] }
+
+# Zero-tokio dual backend (Wayland + pure-Rust X11)
+# zakochan = { version = "0.1", default-features = false, features = ["shm", "wayland", "x11"] }
 
 # Pure-Rust X11 only
 # zakochan = { version = "0.1", default-features = false, features = ["shm", "x11"] }
@@ -64,26 +69,22 @@ zakochan = "0.1"
 ```rust
 use std::time::Duration;
 use zakochan::{
-    AppEvent, PendingEvent, Rect, Runtime, RuntimeConfig, Size, WindowCreateParams, win_flags,
+    AppEvent, PendingEvent, Rect, Runtime, RuntimeConfig, WindowCreateParams, win_flags,
 };
 
 fn main() -> Result<(), zakochan::RuntimeError> {
     let (mut rt, control) = Runtime::new(RuntimeConfig {
         name: "hello-zakochan".into(),
         app_id: "org.example.hello".into(),
-        flags: 0,
+        ..Default::default()
     })?;
 
     let win = rt.create_window(WindowCreateParams {
         flags: win_flags::RESIZABLE | win_flags::FOCUSABLE | win_flags::CLOSABLE,
         title: "Hello zakochan".into(),
         app_id: "org.example.hello".into(),
-        parent_window_id: None,
-        layer: None,
-        flyout: None,
         bounds: Rect::new(0, 0, 640, 480),
-        min_size: Size::default(),
-        max_size: Size::default(),
+        ..Default::default()
     })?;
     rt.show_window(win, false)?;
 

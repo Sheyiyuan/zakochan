@@ -7,10 +7,11 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use calloop::{EventLoop, channel::Event as ChannelEvent, ping};
+#[cfg(any(feature = "tray", feature = "portal"))]
+use calloop::channel::Event as ChannelEvent;
+use calloop::{EventLoop, ping};
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
-    activation::ActivationState,
     compositor::CompositorState,
     data_device_manager::DataDeviceManagerState,
     output::OutputState,
@@ -21,33 +22,40 @@ use smithay_client_toolkit::{
     shm::Shm,
 };
 use wayland_client::{Connection, globals::registry_queue_init};
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-    fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-    relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
-    text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    viewporter::client::wp_viewporter::WpViewporter,
+use wayland_protocols::{
+    wp::{
+        cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+        fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+        text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+        viewporter::client::wp_viewporter::WpViewporter,
+    },
+    xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1,
 };
-use zako_core::{CursorShape, DisplayInfo, InputRegion, Modifiers, Rect, Size};
+use zako_core::{CursorShape, DisplayInfo, InputRegion, KeyboardInteractivity, Modifiers, Rect, Size};
 
+#[cfg(feature = "portal")]
+use crate::{PortalWorker, theme};
+#[cfg(feature = "tray")]
+use crate::{TrayChannelMsg, TrayHandle};
 use crate::{
-    AppEvent, ControlHandle, NativeHandles, PendingEvent, PixelFormat, PortalWorker, ResizeEdge,
-    RuntimeConfig, SurfaceMetrics, TextInputParams, TrayChannelMsg, TrayCreateParams, TrayHandle,
-    WaylandError, WindowCreateParams,
+    AppEvent, ControlHandle, NativeHandles, PendingEvent, PixelFormat, ResizeEdge, RuntimeConfig,
+    SurfaceMetrics, TextInputParams, WaylandError, WindowCreateParams,
     clipboard::ClipboardState,
     cursor::FallbackCursorState,
     ime::ImeState,
     output::collect_displays,
     state::WaylandState,
     surface::ShmSurfaceState,
-    theme,
 };
 
-/// Main-thread Wayland runtime combining `calloop`, SCTK, `ksni`, and `ashpd`.
+/// Main-thread Wayland runtime combining `calloop`, SCTK, and optional `ksni`/`ashpd` services.
 pub struct WaylandRuntime {
     event_loop: EventLoop<'static, WaylandState>,
     pub(crate) state: WaylandState,
+    #[cfg(feature = "portal")]
     portal_worker: Arc<PortalWorker>,
+    #[cfg(feature = "portal")]
     theme_watcher: theme::ThemeWatcherHandle,
     quit_requested: Arc<AtomicBool>,
     ready_emitted: bool,
@@ -72,7 +80,7 @@ impl WaylandRuntime {
 
         let layer_shell = LayerShell::bind(&globals, &qh).ok();
         let xdg_shell = XdgShell::bind(&globals, &qh).ok();
-        let activation_state = ActivationState::bind(&globals, &qh).ok();
+        let activation_state = SimpleGlobal::<XdgActivationV1, 1>::bind(&globals, &qh).ok();
         let data_device_mgr = DataDeviceManagerState::bind(&globals, &qh).ok();
         let primary_selection_mgr = PrimarySelectionManagerState::bind(&globals, &qh).ok();
         let text_input_mgr = SimpleGlobal::<ZwpTextInputManagerV3, 1>::bind(&globals, &qh).ok();
@@ -91,11 +99,17 @@ impl WaylandRuntime {
 
         let (dispatch_ping, ping_source) = ping::make_ping()
             .map_err(|err| WaylandError::Backend(format!("calloop ping init failed: {err}")))?;
+        #[cfg(feature = "tray")]
         let (tray_tx, tray_rx) = calloop::channel::channel::<TrayChannelMsg>();
+        #[cfg(feature = "portal")]
         let (theme_tx, theme_rx) = calloop::channel::channel::<bool>();
 
+        #[cfg(feature = "portal")]
         let portal_worker = Arc::new(PortalWorker::spawn());
+        #[cfg(feature = "portal")]
         let initial_dark = portal_worker.probe_initial_dark(theme::PORTAL_PROBE_TIMEOUT);
+        #[cfg(not(feature = "portal"))]
+        let initial_dark = false;
 
         let mut state = WaylandState {
             conn: conn.clone(),
@@ -135,6 +149,7 @@ impl WaylandRuntime {
             last_pointer_press_serial: None,
             last_input_serial: 0,
             last_interaction: None,
+            last_activation_serial: None,
             pointer_window_id: None,
             active_touch: None,
             current_cursor_shape: None,
@@ -151,14 +166,19 @@ impl WaylandRuntime {
                 config.app_id
             },
             activation_token: None,
+            next_activation_request_id: 1,
+            pending_activation_requests: HashMap::new(),
             is_dark: initial_dark,
             initial_outputs_seen: false,
 
             windows: HashMap::new(),
             next_window_id: 1,
 
+            #[cfg(feature = "tray")]
             trays: HashMap::new(),
+            #[cfg(feature = "tray")]
             next_tray_id: 1,
+            #[cfg(feature = "tray")]
             tray_tx,
 
             pending_events: VecDeque::new(),
@@ -188,6 +208,7 @@ impl WaylandRuntime {
             })
             .map_err(|err| WaylandError::Backend(format!("ping source insert failed: {err}")))?;
 
+        #[cfg(feature = "tray")]
         loop_handle
             .insert_source(tray_rx, |evt, _, s| {
                 if let ChannelEvent::Msg(msg) = evt
@@ -201,6 +222,7 @@ impl WaylandRuntime {
             })
             .map_err(|err| WaylandError::Backend(format!("tray channel insert failed: {err}")))?;
 
+        #[cfg(feature = "portal")]
         loop_handle
             .insert_source(theme_rx, |evt, _, s| {
                 if let ChannelEvent::Msg(is_dark) = evt
@@ -213,6 +235,7 @@ impl WaylandRuntime {
             .map_err(|err| WaylandError::Backend(format!("theme channel insert failed: {err}")))?;
 
         // Spawn the portal theme watcher only after roundtrip and all calloop sources succeed.
+        #[cfg(feature = "portal")]
         let theme_watcher = theme::spawn_theme_watcher(theme_tx);
 
         let quit_requested = Arc::new(AtomicBool::new(false));
@@ -222,7 +245,9 @@ impl WaylandRuntime {
             Self {
                 event_loop,
                 state,
+                #[cfg(feature = "portal")]
                 portal_worker,
+                #[cfg(feature = "portal")]
                 theme_watcher,
                 quit_requested,
                 ready_emitted: false,
@@ -312,6 +337,16 @@ impl WaylandRuntime {
 
     // ── App & Screen Queries ────────────────────────────────────────────────
 
+    /// Return `true` if the compositor advertises `zwlr_layer_shell_v1`.
+    pub fn has_layer_shell(&self) -> bool {
+        self.state.layer_shell.is_some()
+    }
+
+    /// Return `true` if the compositor advertises `xdg_activation_v1`.
+    pub fn has_activation(&self) -> bool {
+        self.state.activation_state.is_some()
+    }
+
     pub fn is_dark(&self) -> bool {
         self.state.is_dark
     }
@@ -324,6 +359,21 @@ impl WaylandRuntime {
         self.state.activation_token.take()
     }
 
+    /// Request an asynchronous `xdg_activation_v1` startup token associated
+    /// with `window_id` and optional target `app_id`.
+    ///
+    /// Callers (such as launchers) should invoke this **before** hiding the
+    /// window, wait for [`AppEvent::ActivationToken`], and then hide the window
+    /// and spawn the target process.
+    pub fn request_activation_token(
+        &mut self,
+        window_id: u64,
+        app_id: Option<&str>,
+    ) -> Result<u64, WaylandError> {
+        self.state.request_activation_token(window_id, app_id)
+    }
+
+    #[cfg(feature = "portal")]
     pub fn portal_worker(&self) -> Arc<PortalWorker> {
         Arc::clone(&self.portal_worker)
     }
@@ -440,6 +490,16 @@ impl WaylandRuntime {
         always_on_top: bool,
     ) -> Result<(), WaylandError> {
         self.state.set_always_on_top(window_id, always_on_top)
+    }
+
+    /// Dynamically update keyboard interactivity on a `zwlr_layer_shell_v1` window.
+    pub fn set_layer_keyboard_interactivity(
+        &mut self,
+        window_id: u64,
+        mode: KeyboardInteractivity,
+    ) -> Result<(), WaylandError> {
+        self.state
+            .set_layer_keyboard_interactivity(window_id, mode)
     }
 
     pub fn set_window_ignore_mouse_events(
@@ -600,93 +660,26 @@ impl WaylandRuntime {
     pub fn clipboard_clear(&mut self) -> Result<(), WaylandError> {
         self.state.clipboard_clear()
     }
-
-    // ── Tray Operations ─────────────────────────────────────────────────────
-
-    pub fn create_tray(&mut self, params: TrayCreateParams) -> Result<u64, WaylandError> {
-        let tray_id = self.state.next_tray_id;
-        self.state.next_tray_id = self.state.next_tray_id.saturating_add(1);
-        let handle = TrayHandle::spawn(tray_id, params, self.state.tray_tx.clone())?;
-        self.state.trays.insert(tray_id, handle);
-        Ok(tray_id)
-    }
-
-    pub fn destroy_tray(&mut self, tray_id: u64) -> Result<(), WaylandError> {
-        let Some(mut handle) = self.state.trays.remove(&tray_id) else {
-            return Err(WaylandError::NotFound);
-        };
-        handle.shutdown();
-        self.state
-            .pending_events
-            .retain(|ev| !matches!(ev, PendingEvent::Tray { tray_id: id, .. } if *id == tray_id));
-        Ok(())
-    }
-
-    pub fn set_tray_tooltip(&self, tray_id: u64, tooltip: String) -> Result<(), WaylandError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(WaylandError::NotFound);
-        };
-        handle.set_tooltip(tooltip);
-        Ok(())
-    }
-
-    pub fn set_tray_title(&self, tray_id: u64, title: String) -> Result<(), WaylandError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(WaylandError::NotFound);
-        };
-        handle.set_title(title);
-        Ok(())
-    }
-
-    pub fn set_tray_visible(&self, tray_id: u64, visible: bool) -> Result<(), WaylandError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(WaylandError::NotFound);
-        };
-        handle.set_visible(visible);
-        Ok(())
-    }
-
-    pub fn set_tray_activatable(&self, tray_id: u64, activatable: bool) -> Result<(), WaylandError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(WaylandError::NotFound);
-        };
-        handle.set_activatable(activatable);
-        Ok(())
-    }
-
-    pub fn set_tray_menu_json(&self, tray_id: u64, menu_json: &str) -> Result<(), WaylandError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(WaylandError::NotFound);
-        };
-        handle.set_menu_json(menu_json)
-    }
-
-    pub fn set_tray_icon_rgba(
-        &self,
-        tray_id: u64,
-        pixels: Option<&[u8]>,
-        width: u32,
-        height: u32,
-        format: PixelFormat,
-    ) -> Result<(), WaylandError> {
-        let Some(handle) = self.state.trays.get(&tray_id) else {
-            return Err(WaylandError::NotFound);
-        };
-        handle.set_icon_rgba(pixels, width, height, format)
-    }
 }
 
 impl Drop for WaylandRuntime {
     fn drop(&mut self) {
-        self.portal_worker.shutdown();
-        self.theme_watcher.shutdown();
+        #[cfg(feature = "portal")]
+        {
+            self.portal_worker.shutdown();
+            self.theme_watcher.shutdown();
+        }
         self.state.clipboard.shutdown();
         self.state.ime.destroy();
         self.state.fallback_cursor.destroy();
-        let trays: Vec<TrayHandle> = self.state.trays.drain().map(|(_, h)| h).collect();
-        for mut h in trays {
-            h.shutdown();
+        #[cfg(feature = "tray")]
+        {
+            let trays: Vec<TrayHandle> = self.state.trays.drain().map(|(_, h)| h).collect();
+            for mut h in trays {
+                h.shutdown();
+            }
         }
+        self.state.cleanup_pending_activation_requests();
         self.state.unmap_all_windows_ordered();
         let _ = self.state.conn.flush();
     }

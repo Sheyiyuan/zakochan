@@ -2,6 +2,7 @@
 name = "zako-desktop"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -10,16 +11,25 @@ description = "Display-protocol-independent Linux desktop runtime contracts and 
 keywords = ["linux", "desktop", "tray", "portal", "dbus"]
 categories = ["gui", "os::linux-apis"]
 
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu"]
+
+[features]
+default = ["tray", "portal"]
+tray = ["dep:ksni", "dep:serde", "dep:serde_json", "dep:tokio", "dep:zako-present"]
+portal = ["dep:ashpd", "dep:tokio", "dep:futures-util", "dep:libc"]
+
 [dependencies]
 zako-core.workspace = true
-zako-present.workspace = true
+zako-present = { workspace = true, optional = true }
 
 calloop = "0.14"
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 
-ksni = "0.3"
-ashpd = { version = "0.13", default-features = false, features = ["tokio", "settings", "file_chooser", "open_uri", "notification"] }
-tokio = { version = "1", features = ["rt", "sync", "time"] }
-futures-util = "0.3"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+ksni = { version = "0.3", optional = true }
+ashpd = { version = "0.13", default-features = false, features = ["tokio", "settings", "file_chooser", "open_uri", "notification"], optional = true }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"], optional = true }
+futures-util = { version = "0.3", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }

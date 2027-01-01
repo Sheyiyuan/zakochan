@@ -14,6 +14,7 @@ use smithay_client_toolkit::{
 use wayland_client::protocol::{wl_output, wl_surface};
 use zako_core::{CursorShape, InputRegion, KeyboardInteractivity, Layer, Rect, Size};
 
+pub use crate::window_map::{apply_xdg_size_hints, to_wlr_anchors, to_wlr_keyboard, to_wlr_layer};
 use crate::{
     PendingEvent, SurfaceEventData, WaylandError, WindowCreateParams, WindowEvent,
     input::step_touch_cancel,
@@ -23,8 +24,10 @@ use crate::{
     state::WaylandState,
     surface::ShmSurfaceState,
     win_flags,
+    window_map::{
+        LayerWindowResolution, resolve_fallback_toplevel_size, resolve_layer_window_role,
+    },
 };
-pub use crate::window_map::{apply_xdg_size_hints, to_wlr_anchors, to_wlr_keyboard, to_wlr_layer};
 use zako_core::input::PointerKind;
 
 /// Role-specific state for a `zwlr_layer_shell_v1` window.
@@ -34,6 +37,7 @@ pub struct LayerWindowState {
     pub preferred_top_layer: Layer,
     pub namespace: String,
     pub display_id: Option<i64>,
+    pub follow_active_output: bool,
     pub output: Option<wl_output::WlOutput>,
     pub anchors: u32,
     pub exclusive_zone: i32,
@@ -157,6 +161,9 @@ impl ManagedWindow {
                 l.fallback_sync_pending = false;
                 l.drag_gen = l.drag_gen.wrapping_add(1);
                 l.layer_surface = None;
+                if l.follow_active_output {
+                    l.output = None;
+                }
             }
             WindowRole::Xdg(x) => {
                 x.window = None;
@@ -173,160 +180,211 @@ impl ManagedWindow {
 
 impl WaylandState {
     pub fn create_window(&mut self, params: WindowCreateParams) -> Result<u64, WaylandError> {
+        if params.layer.is_some() && params.flyout.is_some() {
+            return Err(WaylandError::InvalidArg(
+                "layer and flyout cannot both be set".into(),
+            ));
+        }
+
         let entries = collect_output_entries(&self.output_state);
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.saturating_add(1);
 
+        let mut fallback_layer_cfg = None;
         let win = if let Some(flyout) = params.flyout.clone() {
             build_flyout_window(self, id, flyout, &params, &entries)?
-        } else if let Some(layer_cfg) = params.layer {
-            if self.layer_shell.is_none() {
-                return Err(WaylandError::Unsupported(
-                    "compositor does not support zwlr_layer_shell_v1".into(),
-                ));
-            }
-            let target_pt = if params.bounds.width > 0 && params.bounds.height > 0 {
-                (
-                    params.bounds.x.saturating_add(params.bounds.width / 2),
-                    params.bounds.y.saturating_add(params.bounds.height / 2),
-                )
+        } else {
+            let resolved_layer = if let Some(layer_cfg) = params.layer {
+                match resolve_layer_window_role(
+                    self.layer_shell.is_some(),
+                    self.xdg_shell.is_some(),
+                    layer_cfg.fallback_toplevel,
+                )? {
+                    LayerWindowResolution::LayerShell => Some(layer_cfg),
+                    LayerWindowResolution::FallbackFramelessToplevel => {
+                        fallback_layer_cfg = Some(layer_cfg);
+                        None
+                    }
+                }
             } else {
-                (params.bounds.x, params.bounds.y)
+                None
             };
-            let target = resolve_target_output(&entries, layer_cfg.display_id, Some(target_pt));
-            let mon_bounds = target.map_or(Rect::new(0, 0, 1920, 1080), |e| e.display.bounds);
-            let init_scale = target.map(|e| e.display.scale_factor);
-            let refresh_hz = target.map_or(60.0, |e| e.display.refresh_hz);
-            let output = target.map(|e| e.output.clone());
-            let resolved_display_id = target.map(|e| e.display.id).or(layer_cfg.display_id);
+            if let Some(layer_cfg) = resolved_layer {
+                let follow_active_output =
+                    layer_cfg.display_id.is_none() && params.bounds.x == 0 && params.bounds.y == 0;
+                let target_pt = if params.bounds.width > 0 && params.bounds.height > 0 {
+                    (
+                        params.bounds.x.saturating_add(params.bounds.width / 2),
+                        params.bounds.y.saturating_add(params.bounds.height / 2),
+                    )
+                } else {
+                    (params.bounds.x, params.bounds.y)
+                };
+                let target = resolve_target_output(&entries, layer_cfg.display_id, Some(target_pt));
+                let mon_bounds = target.map_or(Rect::new(0, 0, 1920, 1080), |e| e.display.bounds);
+                let init_scale = target.map(|e| e.display.scale_factor);
+                let refresh_hz = target.map_or(60.0, |e| e.display.refresh_hz);
+                let output = if follow_active_output {
+                    None
+                } else {
+                    target.map(|e| e.output.clone())
+                };
+                let resolved_display_id = if follow_active_output {
+                    None
+                } else {
+                    target.map(|e| e.display.id).or(layer_cfg.display_id)
+                };
 
-            let logical_w = if params.bounds.width > 0 {
-                params.bounds.width as u32
-            } else {
-                mon_bounds.width.max(1) as u32
-            };
-            let logical_h = if params.bounds.height > 0 {
-                params.bounds.height as u32
-            } else {
-                mon_bounds.height.max(1) as u32
-            };
+                let logical_w = if params.bounds.width > 0 {
+                    params.bounds.width as u32
+                } else {
+                    mon_bounds.width.max(1) as u32
+                };
+                let logical_h = if params.bounds.height > 0 {
+                    params.bounds.height as u32
+                } else {
+                    mon_bounds.height.max(1) as u32
+                };
 
-            let mut anchors = layer_cfg.anchors;
-            let mut margins = layer_cfg.margins;
-            if margins == [0, 0, 0, 0] && (params.bounds.x != 0 || params.bounds.y != 0) {
-                let (eff_anchors, derived) = compute_layer_anchors_and_margins(
+                let mut anchors = layer_cfg.anchors;
+                let mut margins = layer_cfg.margins;
+                if margins == [0, 0, 0, 0] && (params.bounds.x != 0 || params.bounds.y != 0) {
+                    let (eff_anchors, derived) = compute_layer_anchors_and_margins(
+                        anchors,
+                        mon_bounds,
+                        Rect::new(
+                            params.bounds.x,
+                            params.bounds.y,
+                            logical_w as i32,
+                            logical_h as i32,
+                        ),
+                    );
+                    anchors = eff_anchors;
+                    margins = derived;
+                }
+
+                let (global_x, global_y) = layer_global_origin_from_margins(
                     anchors,
                     mon_bounds,
-                    Rect::new(params.bounds.x, params.bounds.y, logical_w as i32, logical_h as i32),
-                );
-                anchors = eff_anchors;
-                margins = derived;
-            }
-
-            let (global_x, global_y) = layer_global_origin_from_margins(
-                anchors,
-                mon_bounds,
-                margins,
-                logical_w as i32,
-                logical_h as i32,
-            );
-            let local_x = global_x.saturating_sub(mon_bounds.x);
-            let local_y = global_y.saturating_sub(mon_bounds.y);
-            let preferred_top_layer = match layer_cfg.layer {
-                Layer::Overlay => Layer::Overlay,
-                _ => Layer::Top,
-            };
-            let initial_kb = if layer_cfg.keyboard == KeyboardInteractivity::Exclusive {
-                KeyboardInteractivity::None
-            } else {
-                layer_cfg.keyboard
-            };
-
-            ManagedWindow {
-                id,
-                visible: false,
-                focused: false,
-                ever_mapped: false,
-                needs_renew_on_map: false,
-                bounds: Rect::new(global_x, global_y, logical_w as i32, logical_h as i32),
-                input_region: InputRegion::Full,
-                ignore_mouse_events: false,
-                cursor_shape: CursorShape::Default,
-                surface: ShmSurfaceState::new(logical_w, logical_h, init_scale, refresh_hz),
-                role: WindowRole::Layer(Box::new(LayerWindowState {
-                    layer_surface: None,
-                    layer: layer_cfg.layer,
-                    preferred_top_layer,
-                    namespace: layer_cfg.namespace,
-                    display_id: resolved_display_id,
-                    output,
-                    anchors,
-                    exclusive_zone: layer_cfg.exclusive_zone,
                     margins,
-                    configured_keyboard: layer_cfg.keyboard,
-                    active_keyboard: initial_kb,
-                    dragging: false,
-                    pending_drag_dx: 0.0,
-                    pending_drag_dy: 0.0,
-                    drag_pos_f: (f64::from(local_x), f64::from(local_y)),
-                    fallback_grab_local: None,
-                    fallback_sync_pending: false,
-                    drag_gen: 0,
-                    latest_pointer_pos: (0.0, 0.0),
-                })),
-            }
-        } else {
-            if self.xdg_shell.is_none() {
-                return Err(WaylandError::Unsupported(
-                    "compositor does not support xdg_wm_base".into(),
-                ));
-            }
-            let target = entries.first();
-            let init_scale = target.map(|e| e.display.scale_factor);
-            let refresh_hz = target.map_or(60.0, |e| e.display.refresh_hz);
-            let logical_w = params.bounds.width.max(1) as u32;
-            let logical_h = params.bounds.height.max(1) as u32;
-            let frameless = (params.flags & win_flags::FRAMELESS) != 0;
-            let decorations = if frameless {
-                WindowDecorations::RequestClient
-            } else {
-                WindowDecorations::RequestServer
-            };
-            let app_id = if params.app_id.is_empty() {
-                self.app_id.clone()
-            } else {
-                params.app_id
-            };
-            let resizable = (params.flags & win_flags::RESIZABLE) != 0;
-            let maximized = (params.flags & win_flags::MAXIMIZED) != 0;
-            let fullscreen = (params.flags & win_flags::FULLSCREEN) != 0;
+                    logical_w as i32,
+                    logical_h as i32,
+                );
+                let local_x = global_x.saturating_sub(mon_bounds.x);
+                let local_y = global_y.saturating_sub(mon_bounds.y);
+                let preferred_top_layer = match layer_cfg.layer {
+                    Layer::Overlay => Layer::Overlay,
+                    _ => Layer::Top,
+                };
+                let initial_kb = if layer_cfg.keyboard == KeyboardInteractivity::Exclusive {
+                    KeyboardInteractivity::None
+                } else {
+                    layer_cfg.keyboard
+                };
 
-            ManagedWindow {
-                id,
-                visible: false,
-                focused: false,
-                ever_mapped: false,
-                needs_renew_on_map: false,
-                bounds: Rect::new(0, 0, logical_w as i32, logical_h as i32),
-                input_region: InputRegion::Full,
-                ignore_mouse_events: false,
-                cursor_shape: CursorShape::Default,
-                surface: ShmSurfaceState::new(logical_w, logical_h, init_scale, refresh_hz),
-                role: WindowRole::Xdg(Box::new(XdgWindowState {
-                    window: None,
-                    title: params.title,
-                    app_id,
-                    parent_window_id: params.parent_window_id,
-                    decorations,
-                    min_size: params.min_size,
-                    max_size: params.max_size,
-                    resizable,
-                    maximized: false,
-                    fullscreen: false,
-                    activated: false,
-                    requested_maximized: maximized,
-                    requested_fullscreen: fullscreen,
-                })),
+                ManagedWindow {
+                    id,
+                    visible: false,
+                    focused: false,
+                    ever_mapped: false,
+                    needs_renew_on_map: false,
+                    bounds: Rect::new(global_x, global_y, logical_w as i32, logical_h as i32),
+                    input_region: InputRegion::Full,
+                    ignore_mouse_events: false,
+                    cursor_shape: CursorShape::Default,
+                    surface: ShmSurfaceState::new(logical_w, logical_h, init_scale, refresh_hz),
+                    role: WindowRole::Layer(Box::new(LayerWindowState {
+                        layer_surface: None,
+                        layer: layer_cfg.layer,
+                        preferred_top_layer,
+                        namespace: layer_cfg.namespace,
+                        display_id: resolved_display_id,
+                        follow_active_output,
+                        output,
+                        anchors,
+                        exclusive_zone: layer_cfg.exclusive_zone,
+                        margins,
+                        configured_keyboard: layer_cfg.keyboard,
+                        active_keyboard: initial_kb,
+                        dragging: false,
+                        pending_drag_dx: 0.0,
+                        pending_drag_dy: 0.0,
+                        drag_pos_f: (f64::from(local_x), f64::from(local_y)),
+                        fallback_grab_local: None,
+                        fallback_sync_pending: false,
+                        drag_gen: 0,
+                        latest_pointer_pos: (0.0, 0.0),
+                    })),
+                }
+            } else {
+                if self.xdg_shell.is_none() {
+                    return Err(WaylandError::Unsupported(
+                        "compositor does not support xdg_wm_base".into(),
+                    ));
+                }
+                let target = if let Some(ref fb) = fallback_layer_cfg {
+                    resolve_target_output(&entries, fb.display_id, None)
+                } else {
+                    entries.first()
+                };
+                let init_scale = target.map(|e| e.display.scale_factor);
+                let refresh_hz = target.map_or(60.0, |e| e.display.refresh_hz);
+                let (logical_w, logical_h) = if let Some(ref fb) = fallback_layer_cfg {
+                    resolve_fallback_toplevel_size(
+                        params.bounds,
+                        target.map(|e| e.display.bounds),
+                        fb.anchors,
+                        fb.margins,
+                    )
+                } else {
+                    (
+                        params.bounds.width.max(1) as u32,
+                        params.bounds.height.max(1) as u32,
+                    )
+                };
+                let frameless =
+                    fallback_layer_cfg.is_some() || (params.flags & win_flags::FRAMELESS) != 0;
+                let decorations = if frameless {
+                    WindowDecorations::RequestClient
+                } else {
+                    WindowDecorations::RequestServer
+                };
+                let app_id = if params.app_id.is_empty() {
+                    self.app_id.clone()
+                } else {
+                    params.app_id
+                };
+                let resizable = (params.flags & win_flags::RESIZABLE) != 0;
+                let maximized = (params.flags & win_flags::MAXIMIZED) != 0;
+                let fullscreen = (params.flags & win_flags::FULLSCREEN) != 0;
+
+                ManagedWindow {
+                    id,
+                    visible: false,
+                    focused: false,
+                    ever_mapped: false,
+                    needs_renew_on_map: false,
+                    bounds: Rect::new(0, 0, logical_w as i32, logical_h as i32),
+                    input_region: InputRegion::Full,
+                    ignore_mouse_events: false,
+                    cursor_shape: CursorShape::Default,
+                    surface: ShmSurfaceState::new(logical_w, logical_h, init_scale, refresh_hz),
+                    role: WindowRole::Xdg(Box::new(XdgWindowState {
+                        window: None,
+                        title: params.title,
+                        app_id,
+                        parent_window_id: params.parent_window_id,
+                        decorations,
+                        min_size: params.min_size,
+                        max_size: params.max_size,
+                        resizable,
+                        maximized: false,
+                        fullscreen: false,
+                        activated: false,
+                        requested_maximized: maximized,
+                        requested_fullscreen: fullscreen,
+                    })),
+                }
             }
         };
 
@@ -380,7 +438,10 @@ impl WaylandState {
         if self.active_touch.is_some_and(|t| t.window_id == window_id) {
             self.active_touch = None;
         }
-        if self.current_cursor_shape.is_some_and(|(id, _)| id == window_id) {
+        if self
+            .current_cursor_shape
+            .is_some_and(|(id, _)| id == window_id)
+        {
             self.current_cursor_shape = None;
         }
         win.surface.clear_pending_frame();
@@ -421,11 +482,14 @@ impl WaylandState {
             .and_then(|g| g.get().ok())
             .cloned();
 
-        let parent_id = self.windows.get(&window_id).and_then(|win| match &win.role {
-            WindowRole::Xdg(x) => x.parent_window_id,
-            WindowRole::Popup(p) => p.flyout.parent_window_id,
-            WindowRole::Layer(_) => None,
-        });
+        let parent_id = self
+            .windows
+            .get(&window_id)
+            .and_then(|win| match &win.role {
+                WindowRole::Xdg(x) => x.parent_window_id,
+                WindowRole::Popup(p) => p.flyout.parent_window_id,
+                WindowRole::Layer(_) => None,
+            });
         let parent_xdg = parent_id.and_then(|pid| {
             self.windows.get(&pid).and_then(|pw| match &pw.role {
                 WindowRole::Xdg(px) => px.window.clone(),
@@ -469,7 +533,9 @@ impl WaylandState {
                     l.active_keyboard = target_kb;
                     if l.layer_surface.is_none() {
                         let Some(layer_shell) = self.layer_shell.as_ref() else {
-                            return Err(WaylandError::Unsupported("layer shell unavailable".into()));
+                            return Err(WaylandError::Unsupported(
+                                "layer shell unavailable".into(),
+                            ));
                         };
                         win.map_layer_surface(
                             &self.compositor_state,
@@ -535,14 +601,15 @@ impl WaylandState {
 
             if !inactive
                 && let Some(token) = self.activation_token.take()
-                && let Some(activation) = &self.activation_state
+                && let Some(activation) = self.activation_state.as_ref().and_then(|g| g.get().ok())
                 && let Some(wl_surf) = win.wl_surface()
             {
-                activation.activate::<Self>(wl_surf, token);
+                activation.activate(token, wl_surf);
             }
 
             if let Some(wl_surf) = win.wl_surface().cloned() {
-                win.surface.flush_pending_frame(&wl_surf, &self.shm, &self.qh);
+                win.surface
+                    .flush_pending_frame(&wl_surf, &self.shm, &self.qh);
             }
         }
 
@@ -587,7 +654,10 @@ impl WaylandState {
         if self.keyboard_focus_window_id == Some(window_id) {
             self.keyboard_focus_window_id = None;
         }
-        if self.current_cursor_shape.is_some_and(|(id, _)| id == window_id) {
+        if self
+            .current_cursor_shape
+            .is_some_and(|(id, _)| id == window_id)
+        {
             self.current_cursor_shape = None;
         }
         let Some(win) = self.windows.get_mut(&window_id) else {
@@ -650,3 +720,7 @@ impl WaylandState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod tests;

@@ -7,7 +7,8 @@ pub mod geometry;
 pub mod ime;
 pub mod input;
 
-pub use input::{Key, KeyEvent, Modifiers, PointerEvent};
+pub use ime::CaretRect;
+pub use input::{Key, KeyEvent, Modifiers, MouseButton, PointerEvent, PointerKind, ScrollPhase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowId(pub u64);
@@ -93,6 +94,7 @@ pub enum InputRegion {
 }
 
 /// Values follow mygo's platform.Cursor.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CursorShape {
@@ -132,6 +134,7 @@ pub enum CursorShape {
 
 /// Events for a single surface. Text offsets are UTF-8 byte offsets, matching
 /// [`ime`] and the C ABI v0 contract (`docs/abi-v0.md`).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SurfaceEvent {
     Frame { time_seconds: f64 },

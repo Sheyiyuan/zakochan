@@ -70,6 +70,7 @@ pub fn cursor_shape_to_wp(shape: CursorShape) -> Option<Shape> {
         CursorShape::ZoomOut => Shape::ZoomOut,
         CursorShape::AllScroll => Shape::AllScroll,
         CursorShape::NoDrop => Shape::NoDrop,
+        _ => Shape::Default,
     })
 }
 

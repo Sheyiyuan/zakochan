@@ -25,30 +25,7 @@ use crate::{
     window::WindowRole,
 };
 
-/// Frozen `ZakoTextInputConfig` trait enums aligned 1:1 with `zakochan.h` and
-/// `mygo/internal/platform/surface.go`.
-pub mod text_traits {
-    pub const KEYBOARD_DEFAULT: u8 = 0;
-    pub const KEYBOARD_EMAIL: u8 = 1;
-    pub const KEYBOARD_NUMBER: u8 = 2;
-    pub const KEYBOARD_DECIMAL: u8 = 3;
-    pub const KEYBOARD_PHONE: u8 = 4;
-    pub const KEYBOARD_URL: u8 = 5;
-    pub const KEYBOARD_SEARCH: u8 = 6;
-    pub const KEYBOARD_ASCII: u8 = 7;
-
-    pub const CAPITALIZE_DEFAULT: u8 = 0;
-    pub const CAPITALIZE_NONE: u8 = 1;
-    pub const CAPITALIZE_WORDS: u8 = 2;
-    pub const CAPITALIZE_SENTENCES: u8 = 3;
-    pub const CAPITALIZE_CHARACTERS: u8 = 4;
-
-    #[allow(dead_code)]
-    pub const AUTOCORRECT_DEFAULT: u8 = 0;
-    pub const AUTOCORRECT_ON: u8 = 1;
-    #[allow(dead_code)]
-    pub const AUTOCORRECT_OFF: u8 = 2;
-}
+pub use zako_desktop::text_traits;
 
 /// Map [`TextInputParams`] flags onto `zwp_text_input_v3` `(ContentHint, ContentPurpose)`.
 pub fn map_content_type(params: &TextInputParams) -> (ContentHint, ContentPurpose) {

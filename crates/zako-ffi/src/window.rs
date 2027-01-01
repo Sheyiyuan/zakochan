@@ -131,6 +131,7 @@ pub unsafe extern "C" fn zako_window_create(
                     exclusive_zone: lc.exclusive_zone,
                     margins: lc.margins,
                     keyboard: parsed_kb,
+                    fallback_toplevel: false,
                 })
             };
 

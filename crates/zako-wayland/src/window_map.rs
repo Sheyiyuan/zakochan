@@ -4,9 +4,7 @@ use smithay_client_toolkit::{
     compositor::CompositorState,
     shell::{
         WaylandSurface,
-        wlr_layer::{
-            Anchor, KeyboardInteractivity as WlrKeyboard, Layer as WlrLayer, LayerShell,
-        },
+        wlr_layer::{Anchor, KeyboardInteractivity as WlrKeyboard, Layer as WlrLayer, LayerShell},
         xdg::{XdgShell, window::Window as XdgWindow},
     },
     shm::Shm,
@@ -23,6 +21,116 @@ use crate::{
     state::WaylandState,
     window::{ManagedWindow, WindowRole},
 };
+
+/// Resolution outcome for creating a `LayerCreateParams` window on Wayland.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayerWindowResolution {
+    LayerShell,
+    FallbackFramelessToplevel,
+}
+
+/// Pure policy deciding whether a layer window uses `zwlr_layer_shell_v1`,
+/// degrades to a frameless `xdg_toplevel`, or returns `Unsupported`.
+pub(crate) fn resolve_layer_window_role(
+    has_layer_shell: bool,
+    has_xdg_shell: bool,
+    fallback_toplevel: bool,
+) -> Result<LayerWindowResolution, WaylandError> {
+    if has_layer_shell {
+        return Ok(LayerWindowResolution::LayerShell);
+    }
+    if !fallback_toplevel {
+        return Err(WaylandError::Unsupported(
+            "compositor does not support zwlr_layer_shell_v1".into(),
+        ));
+    }
+    if has_xdg_shell {
+        Ok(LayerWindowResolution::FallbackFramelessToplevel)
+    } else {
+        Err(WaylandError::Unsupported(
+            "compositor supports neither zwlr_layer_shell_v1 nor xdg_wm_base".into(),
+        ))
+    }
+}
+
+/// Default fallback logical dimensions when a stretched `LayerCreateParams`
+/// window (`bounds.width <= 0 || bounds.height <= 0`) degrades to an `xdg_toplevel`.
+pub(crate) const DEFAULT_FALLBACK_TOPLEVEL_WIDTH: u32 = 640;
+pub(crate) const DEFAULT_FALLBACK_TOPLEVEL_HEIGHT: u32 = 480;
+
+/// Compute sensible non-1x1 fallback `xdg_toplevel` dimensions when
+/// `fallback_toplevel == true` and the caller passed non-positive bounds
+/// (common for stretched `zwlr_layer_shell_v1` panels/launchers).
+pub(crate) fn resolve_fallback_toplevel_size(
+    bounds: Rect,
+    mon_bounds: Option<Rect>,
+    anchors: u32,
+    margins: [i32; 4],
+) -> (u32, u32) {
+    let stretch_x = (anchors & (anchor_flags::LEFT | anchor_flags::RIGHT))
+        == (anchor_flags::LEFT | anchor_flags::RIGHT);
+    let stretch_y = (anchors & (anchor_flags::TOP | anchor_flags::BOTTOM))
+        == (anchor_flags::TOP | anchor_flags::BOTTOM);
+
+    let width = if bounds.width > 0 {
+        bounds.width as u32
+    } else if stretch_x {
+        mon_bounds.map_or(DEFAULT_FALLBACK_TOPLEVEL_WIDTH, |m| {
+            m.width
+                .saturating_sub(margins[3])
+                .saturating_sub(margins[1])
+                .max(1) as u32
+        })
+    } else {
+        mon_bounds.map_or(DEFAULT_FALLBACK_TOPLEVEL_WIDTH, |m| {
+            m.width.min(DEFAULT_FALLBACK_TOPLEVEL_WIDTH as i32).max(1) as u32
+        })
+    };
+
+    let height = if bounds.height > 0 {
+        bounds.height as u32
+    } else if stretch_y {
+        mon_bounds.map_or(DEFAULT_FALLBACK_TOPLEVEL_HEIGHT, |m| {
+            m.height
+                .saturating_sub(margins[0])
+                .saturating_sub(margins[2])
+                .max(1) as u32
+        })
+    } else {
+        mon_bounds.map_or(DEFAULT_FALLBACK_TOPLEVEL_HEIGHT, |m| {
+            m.height.min(DEFAULT_FALLBACK_TOPLEVEL_HEIGHT as i32).max(1) as u32
+        })
+    };
+
+    (width.max(1), height.max(1))
+}
+
+impl WaylandState {
+    pub fn set_layer_keyboard_interactivity(
+        &mut self,
+        window_id: u64,
+        mode: KeyboardInteractivity,
+    ) -> Result<(), WaylandError> {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            return Err(WaylandError::NotFound);
+        };
+        match &mut win.role {
+            WindowRole::Layer(l) => {
+                l.configured_keyboard = mode;
+                l.active_keyboard = mode;
+                if let Some(ls) = &l.layer_surface {
+                    ls.set_keyboard_interactivity(to_wlr_keyboard(mode));
+                    ls.commit();
+                    let _ = self.conn.flush();
+                }
+                Ok(())
+            }
+            WindowRole::Xdg(_) | WindowRole::Popup(_) => Err(WaylandError::Unsupported(
+                "set_layer_keyboard_interactivity is only supported on layer windows".into(),
+            )),
+        }
+    }
+}
 
 pub fn to_wlr_layer(layer: Layer) -> WlrLayer {
     match layer {

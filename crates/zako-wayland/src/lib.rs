@@ -1,6 +1,7 @@
 //! Wayland-native runtime for `zakochan` built on `smithay-client-toolkit`,
 //! `calloop`, and shared `zako-desktop` (`ksni`, `ashpd`) services (zero GTK/GLib).
 
+mod activation;
 mod clipboard;
 mod clipboard_io;
 mod cursor;
@@ -16,6 +17,7 @@ mod seat;
 mod state;
 mod state_dispatch;
 mod surface;
+mod tray_ops;
 mod window;
 mod window_map;
 mod window_ops;

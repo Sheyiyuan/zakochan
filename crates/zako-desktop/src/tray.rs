@@ -29,44 +29,13 @@ use std::time::Duration;
 
 use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem, SubMenu};
 use ksni::{Icon, MenuItem, Status, ToolTip, Tray, TrayMethods};
-use serde::Deserialize;
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 
-use crate::{PixelFormat, TrayCreateParams, TrayEvent, RuntimeError};
+pub use crate::TrayMenuNode;
+use crate::{PixelFormat, RuntimeError, TrayCreateParams, TrayEvent};
 
 const TRAY_SPAWN_TIMEOUT: Duration = Duration::from_millis(1500);
 const TRAY_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(300);
-
-/// One node in the `menu_json` array accepted by `zako_tray_create` and
-/// `zako_tray_set_menu_json`.
-///
-/// Accepts both `"type"`/`"children"` and Go-binding aliases `"kind"`/`"submenu"`,
-/// as well as optional `"visible"` (defaults to `true`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct TrayMenuNode {
-    #[serde(default)]
-    pub id: i32,
-    #[serde(rename = "type", alias = "kind", default = "default_item_type")]
-    pub item_type: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub visible: bool,
-    #[serde(default)]
-    pub checked: bool,
-    #[serde(default, alias = "submenu")]
-    pub children: Vec<TrayMenuNode>,
-}
-
-fn default_item_type() -> String {
-    "normal".to_owned()
-}
-
-const fn default_true() -> bool {
-    true
-}
 
 /// Parse a `menu_json` string into a tree of [`TrayMenuNode`] items.
 /// Empty or whitespace-only input produces an empty menu.
@@ -472,9 +441,13 @@ impl TrayHandle {
         let _ = self.cmd_tx.send(TrayCommand::SetActivatable(activatable));
     }
 
+    pub fn set_menu(&self, items: Vec<TrayMenuNode>) {
+        let _ = self.cmd_tx.send(TrayCommand::SetMenu(items));
+    }
+
     pub fn set_menu_json(&self, menu_json: &str) -> Result<(), RuntimeError> {
         let nodes = parse_menu_json(menu_json)?;
-        let _ = self.cmd_tx.send(TrayCommand::SetMenu(nodes));
+        self.set_menu(nodes);
         Ok(())
     }
 
